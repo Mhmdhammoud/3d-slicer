@@ -2,16 +2,17 @@
 
 import React, { useRef, useEffect, useState } from 'react';
 import * as THREE from 'three';
-import { useLoader } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import { SceneObjectTypes } from '@/utils/SceneRegistry';
 import { ModelObject } from '@/types/ModelObject';
 import { SupportObject } from '@/types/SupportObject';
 import { ObjectType } from '@/types/SceneObject';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 
-// Import manually due to typing issues
-
-const STLLoader = require('three/examples/jsm/loaders/STLLoader').STLLoader;
+// For type safety with the ref
+type MeshWithGeometry = THREE.Mesh & {
+  geometry: THREE.BufferGeometry;
+};
 
 // Props for the scene object component
 interface SceneObject3DProps {
@@ -19,7 +20,7 @@ interface SceneObject3DProps {
   isSelected?: boolean;
   isHighlighted?: boolean;
   isPreview?: boolean;
-  onSelect?: () => void;
+  onSelect?: (intersection?: THREE.Intersection) => void;
   registerObject?: (id: string, object: THREE.Object3D) => void;
   unregisterObject?: (id: string) => void;
 }
@@ -35,7 +36,10 @@ export default function SceneObject3D({
   unregisterObject,
 }: SceneObject3DProps) {
   // Ref to the rendered mesh
-  const meshRef = useRef<THREE.Mesh>(null);
+  const meshRef = useRef<MeshWithGeometry>(null);
+
+  // In the group case, we need to use a different type
+  const groupRef = useRef<THREE.Group>(null);
 
   // State for holding the geometry
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
@@ -44,8 +48,13 @@ export default function SceneObject3D({
 
   // Register with the selection manager if provided
   useEffect(() => {
-    if (meshRef.current && registerObject) {
-      registerObject(sceneObject.id, meshRef.current);
+    // Register the appropriate ref based on object type
+    if (registerObject && sceneObject.id) {
+      if (sceneObject.type === ObjectType.GROUP && groupRef.current) {
+        registerObject(sceneObject.id, groupRef.current);
+      } else if (meshRef.current) {
+        registerObject(sceneObject.id, meshRef.current);
+      }
 
       return () => {
         if (unregisterObject) {
@@ -53,7 +62,7 @@ export default function SceneObject3D({
         }
       };
     }
-  }, [sceneObject.id, registerObject, unregisterObject]);
+  }, [sceneObject.id, registerObject, unregisterObject, sceneObject.type]);
 
   // Effect to load model geometry if needed
   useEffect(() => {
@@ -135,7 +144,27 @@ export default function SceneObject3D({
         if (isLoading) {
           // Render loading placeholder
           return (
-            <mesh {...commonProps} ref={meshRef} onClick={onSelect}>
+            <mesh
+              {...commonProps}
+              ref={meshRef}
+              onClick={(e) => {
+                e.stopPropagation();
+                // Important: make sure it's the first intersection
+                if (onSelect && e.intersections && e.intersections.length > 0) {
+                  console.log('Model intersection data:', {
+                    point: e.intersections[0].point.toArray(),
+                    distance: e.intersections[0].distance,
+                    face: e.intersections[0].face
+                      ? 'Has face data'
+                      : 'No face data',
+                  });
+                  onSelect(e.intersections[0]);
+                } else if (onSelect) {
+                  console.warn('Click detected but no intersections found');
+                  onSelect();
+                }
+              }}
+            >
               <boxGeometry args={[1, 1, 1]} />
               <meshStandardMaterial
                 color="#cccccc"
@@ -151,7 +180,14 @@ export default function SceneObject3D({
         if (loadError) {
           // Render error indicator
           return (
-            <mesh {...commonProps} ref={meshRef} onClick={onSelect}>
+            <mesh
+              {...commonProps}
+              ref={meshRef}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onSelect) onSelect(e.intersections[0]);
+              }}
+            >
               <sphereGeometry args={[0.5, 8, 8]} />
               <meshStandardMaterial color="red" />
               {renderErrorIndicator()}
@@ -162,7 +198,14 @@ export default function SceneObject3D({
         if (!modelGeometry) {
           // Fallback if no geometry available
           return (
-            <mesh {...commonProps} ref={meshRef} onClick={onSelect}>
+            <mesh
+              {...commonProps}
+              ref={meshRef}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onSelect) onSelect(e.intersections[0]);
+              }}
+            >
               <boxGeometry args={[1, 1, 1]} />
               <meshStandardMaterial
                 color={sceneObject.material.color}
@@ -179,7 +222,45 @@ export default function SceneObject3D({
           <mesh
             {...commonProps}
             ref={meshRef}
-            onClick={onSelect}
+            onClick={(e) => {
+              e.stopPropagation();
+              // Ensure we pass the object reference for better debugging
+              if (e.intersections && e.intersections.length > 0) {
+                // Add our mesh ref to the intersection object for debugging
+                const intersection = e.intersections[0];
+                if (meshRef.current) {
+                  console.log(
+                    'Adding mesh ref to intersection for better debugging'
+                  );
+                  intersection.object = meshRef.current;
+                }
+
+                console.log('Model intersection data:', {
+                  point: intersection.point.toArray(),
+                  distance: intersection.distance,
+                  face: intersection.face ? 'Has face data' : 'No face data',
+                  object: intersection.object
+                    ? 'Has object reference'
+                    : 'No object reference',
+                  worldPos: meshRef.current
+                    ? new THREE.Vector3()
+                        .setFromMatrixPosition(meshRef.current.matrixWorld)
+                        .toArray()
+                    : 'No mesh ref',
+                  modelMatrix: meshRef.current?.matrix
+                    ? 'Has matrix'
+                    : 'No matrix',
+                  worldMatrix: meshRef.current?.matrixWorld
+                    ? 'Has world matrix'
+                    : 'No world matrix',
+                });
+
+                if (onSelect) onSelect(intersection);
+              } else if (onSelect) {
+                console.warn('Click detected but no intersections found');
+                onSelect();
+              }
+            }}
             geometry={modelGeometry}
           >
             <meshStandardMaterial
@@ -205,7 +286,10 @@ export default function SceneObject3D({
             <mesh
               {...commonProps}
               ref={meshRef}
-              onClick={onSelect}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onSelect) onSelect(e.intersections[0]);
+              }}
               geometry={supportObject.geometry}
             >
               <meshStandardMaterial
@@ -223,7 +307,14 @@ export default function SceneObject3D({
 
         // Fallback for supports without geometry
         return (
-          <mesh {...commonProps} ref={meshRef} onClick={onSelect}>
+          <mesh
+            {...commonProps}
+            ref={meshRef}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onSelect) onSelect(e.intersections[0]);
+            }}
+          >
             <cylinderGeometry args={[0.2, 0.4, 5, 16]} />
             <meshStandardMaterial
               color={isSelected ? '#ff5555' : sceneObject.material.color}
@@ -238,7 +329,14 @@ export default function SceneObject3D({
         // For groups, just render a bounding box representation
         // Children will be rendered separately
         return (
-          <group {...commonProps} ref={meshRef as any} onClick={onSelect}>
+          <group
+            {...commonProps}
+            ref={groupRef}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onSelect) onSelect(e.intersections[0]);
+            }}
+          >
             {/* Group bounding box visualization if selected */}
             {isSelected && (
               <lineSegments>
@@ -269,7 +367,14 @@ export default function SceneObject3D({
       default: {
         // Default fallback for other object types
         return (
-          <mesh {...commonProps} ref={meshRef} onClick={onSelect}>
+          <mesh
+            {...commonProps}
+            ref={meshRef}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (onSelect) onSelect(e.intersections[0]);
+            }}
+          >
             <sphereGeometry args={[0.5, 16, 16]} />
             <meshStandardMaterial
               color={isSelected ? '#88ccff' : sceneObject.material.color}

@@ -4,8 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Grid, PerspectiveCamera } from '@react-three/drei';
-import { SceneRegistry, SceneObjectTypes } from '@/utils/SceneRegistry';
-import { ModelObject } from '@/types/ModelObject';
+import { SceneRegistry } from '@/utils/SceneRegistry';
 import { SupportObject, SupportStyle } from '@/types/SupportObject';
 import { ObjectType } from '@/types/SceneObject';
 import SceneObject3D from './SceneObject3D';
@@ -39,9 +38,18 @@ export default function ObjectManagementScene({
   const [transformMode, setTransformMode] =
     useState<TransformMode>('translate');
   const [snapToGrid, setSnapToGrid] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
   const [supportMode, setSupportMode] = useState(false);
+  const [currentSupportStyle, setCurrentSupportStyle] = useState<SupportStyle>(
+    SupportStyle.CONICAL
+  );
   const cameraRef = useRef<THREE.PerspectiveCamera>(null);
+  const [renderedObjects, setRenderedObjects] = useState<
+    Record<string, THREE.Object3D>
+  >({});
+  const [activeTarget, setActiveTarget] = useState<THREE.Object3D | null>(null);
+  const [selectedHighlightId, setSelectedHighlightId] = useState<string | null>(
+    null
+  );
 
   // Effect to notify about scene changes
   useEffect(() => {
@@ -87,23 +95,18 @@ export default function ObjectManagementScene({
     setSnapToGrid((prev) => !prev);
   };
 
-  // Load a model from URL
-  const loadModel = (url: string, name: string = 'Model') => {
-    const model = new ModelObject({
-      name,
-      url,
-      position: new THREE.Vector3(0, 0, 0),
-    });
-
-    registryRef.current.addObject(model);
-  };
-
-  // Create a support
+  // Create a support with current style
   const createSupport = (
     contactPoint: THREE.Vector3,
     basePoint = new THREE.Vector3(contactPoint.x, 0, contactPoint.z),
-    style: SupportStyle = SupportStyle.CONICAL
+    style: SupportStyle = currentSupportStyle
   ) => {
+    console.log('Support creation parameters:', {
+      contact: contactPoint.toArray(),
+      base: basePoint.toArray(),
+      style,
+    });
+
     const support = new SupportObject({
       name: 'Support',
       contactPoint,
@@ -111,7 +114,9 @@ export default function ObjectManagementScene({
       style,
     });
 
-    registryRef.current.addObject(support);
+    const supportId = registryRef.current.addObject(support);
+    console.log('Created support with ID:', supportId);
+    return supportId;
   };
 
   // Delete selected objects
@@ -143,21 +148,72 @@ export default function ObjectManagementScene({
   };
 
   // Handle mouse click on the build plate to place supports
-  const handlePlaneClick = (event: THREE.Event) => {
+  const handlePlaneClick = (event: {
+    stopPropagation: () => void;
+    point?: THREE.Vector3;
+  }) => {
     if (!supportMode) return;
 
-    // Get the click position
+    // Prevent the default behavior
+    event.stopPropagation();
+
+    // Get the click position from the event's point property
+    if (!event.point) return;
+
     const position = event.point.clone();
 
-    // Create a support at the clicked position
+    // For plane clicks, we add supports that go up from the build plate
+    // The contact point should be a reasonable height above the click point
     const contactPoint = new THREE.Vector3(
       position.x,
-      position.y + 20,
+      position.y + 10, // Lower height - 10 units above the build plate
       position.z
     );
+
+    // Base point is directly on the build plate
     const basePoint = new THREE.Vector3(position.x, 0, position.z);
 
-    createSupport(contactPoint, basePoint, SupportStyle.CONICAL);
+    console.log('Creating support from plane click:', {
+      contactPoint: contactPoint.toArray(),
+      basePoint: basePoint.toArray(),
+      style: currentSupportStyle,
+    });
+
+    // Create the support
+    createSupport(contactPoint, basePoint, currentSupportStyle);
+  };
+
+  // Register a Three.js object with its corresponding SceneObject ID
+  const registerObjectWithTransform = (id: string, object: THREE.Object3D) => {
+    console.log('Registering object with transform:', id);
+
+    // Store the object for later reference
+    setRenderedObjects((prev) => ({
+      ...prev,
+      [id]: object,
+    }));
+
+    // If this object is selected in the registry, update active target
+    const selectedObjects = registryRef.current.getSelectedObjects();
+    if (selectedObjects.some((obj) => obj.id === id) && !activeTarget) {
+      setActiveTarget(object);
+    }
+  };
+
+  // Unregister a Three.js object
+  const unregisterObjectWithTransform = (id: string) => {
+    console.log('Unregistering object with transform:', id);
+
+    setRenderedObjects((prev) => {
+      const newObjects = { ...prev };
+      delete newObjects[id];
+      return newObjects;
+    });
+
+    // If this was the active target, clear it
+    if (activeTarget && renderedObjects[id] === activeTarget) {
+      setActiveTarget(null);
+    }
   };
 
   // Render all objects in the registry
@@ -173,34 +229,72 @@ export default function ObjectManagementScene({
           key={obj.id}
           sceneObject={obj}
           isSelected={obj.selected}
-          onSelect={() => handleObjectSelect(obj.id)}
-          registerObject={(id, object) => {
-            // This function is passed to the ObjectSelectionManager
-            // for tracking ThreeJS objects
-          }}
-          unregisterObject={(id) => {
-            // Cleanup function for when objects are removed
-          }}
+          isHighlighted={obj.id === selectedHighlightId}
+          onSelect={(intersection) => handleObjectSelect(obj.id, intersection)}
+          registerObject={registerObjectWithTransform}
+          unregisterObject={unregisterObjectWithTransform}
         />
       );
     });
   };
 
   // Handle object selection
-  const handleObjectSelect = (id: string) => {
+  const handleObjectSelect = (id: string, event?: THREE.Intersection) => {
     // When in support mode, different behavior
     if (supportMode) {
-      // In a real impl, you'd do ray casting to find the exact contact point
+      // Get the object from registry
       const obj = registryRef.current.getObject(id);
       if (obj && obj.type === ObjectType.MODEL) {
-        // Add support to the model at an estimated contact point
-        const position = obj.position.clone();
-        position.y += 5; // Some arbitrary height on the model
+        // Log the object's current position and other properties
+        console.log('Selected model:', {
+          id: obj.id,
+          position: obj.position.toArray(),
+          rotation: obj.rotation.toArray(),
+          scale: obj.scale.toArray(),
+        });
 
-        const contactPoint = position.clone();
-        const basePoint = new THREE.Vector3(position.x, 0, position.z);
+        if (event && event.point) {
+          // This should be the actual ThreeJS mesh with proper world matrix
+          const intersectedObject = event.object as THREE.Mesh;
 
-        createSupport(contactPoint, basePoint, SupportStyle.CONICAL);
+          if (intersectedObject) {
+            console.log('Intersection object details:', {
+              hasMatrix: !!intersectedObject.matrix,
+              hasMatrixWorld: !!intersectedObject.matrixWorld,
+              worldPos: new THREE.Vector3()
+                .setFromMatrixPosition(intersectedObject.matrixWorld)
+                .toArray(),
+              point: event.point.toArray(),
+            });
+          }
+
+          // Use the exact intersection point from the ray cast
+          const contactPoint = event.point.clone();
+
+          // Highlight the selected model briefly
+          setSelectedHighlightId(id);
+          setTimeout(() => setSelectedHighlightId(null), 500);
+
+          // Create base point directly below the contact point on the build plate
+          const basePoint = new THREE.Vector3(
+            contactPoint.x,
+            0,
+            contactPoint.z
+          );
+
+          console.log('Creating support:', {
+            contactPoint: contactPoint.toArray(),
+            basePoint: basePoint.toArray(),
+            style: currentSupportStyle,
+          });
+
+          // Create the support directly to this point
+          createSupport(contactPoint, basePoint, currentSupportStyle);
+        } else {
+          console.warn(
+            'No intersection point data available for support placement'
+          );
+        }
       }
       return;
     }
@@ -276,8 +370,8 @@ export default function ObjectManagementScene({
         </button>
       </div>
 
-      {/* Support mode toggle */}
-      <div className="absolute bottom-2 left-2 z-10">
+      {/* Support mode toggle and style selector */}
+      <div className="absolute bottom-2 left-2 z-10 flex gap-2 items-center">
         <button
           onClick={toggleSupportMode}
           className={`p-2 rounded ${
@@ -286,6 +380,21 @@ export default function ObjectManagementScene({
         >
           <span>{supportMode ? 'Exit Support Mode' : 'Add Supports'}</span>
         </button>
+
+        {supportMode && (
+          <select
+            className="p-2 rounded bg-gray-700 text-white"
+            value={currentSupportStyle}
+            onChange={(e) =>
+              setCurrentSupportStyle(e.target.value as SupportStyle)
+            }
+          >
+            <option value={SupportStyle.STANDARD}>Standard</option>
+            <option value={SupportStyle.CONICAL}>Conical</option>
+            <option value={SupportStyle.TREE}>Tree</option>
+            <option value={SupportStyle.SKATE}>Skate</option>
+          </select>
+        )}
       </div>
 
       {/* The 3D canvas */}
@@ -355,8 +464,6 @@ export default function ObjectManagementScene({
           minDistance={10}
           maxDistance={1000}
           dampingFactor={0.1}
-          onStart={() => setIsDragging(true)}
-          onEnd={() => setIsDragging(false)}
         />
       </Canvas>
     </div>

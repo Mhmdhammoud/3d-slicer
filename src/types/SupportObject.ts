@@ -80,18 +80,40 @@ export class SupportObject extends SceneObject {
     style?: SupportStyle;
     contactDepth?: number;
   }) {
+    // Ensure the base point is exactly on the build plate (y=0)
+    const adjustedBasePoint = basePoint.clone();
+    adjustedBasePoint.y = 0;
+
+    // Make sure we have a valid height (contact above base)
+    if (contactPoint.y <= adjustedBasePoint.y) {
+      console.warn(
+        'Support contact point must be above base point. Adjusting height.'
+      );
+      contactPoint = contactPoint.clone();
+      contactPoint.y = Math.max(5, contactPoint.y + 5);
+    }
+
+    // Log pre-construction data
+    console.log('Creating SupportObject:', {
+      contactPoint: contactPoint.toArray(),
+      basePoint: adjustedBasePoint.toArray(),
+      style,
+      diameter,
+      tipDiameter,
+    });
+
     super({
       id,
       name,
       type: ObjectType.SUPPORT,
-      position: basePoint.clone(),
+      position: adjustedBasePoint.clone(),
       rotation: new THREE.Euler(0, 0, 0),
       scale: new THREE.Vector3(1, 1, 1),
       material,
     });
 
     this.contactPoint = contactPoint.clone();
-    this.basePoint = basePoint.clone();
+    this.basePoint = adjustedBasePoint;
     this.diameter = diameter;
     this.tipDiameter = tipDiameter;
     this.style = style;
@@ -105,7 +127,26 @@ export class SupportObject extends SceneObject {
    * Generate the support geometry based on current properties
    */
   generateGeometry(): this {
+    console.log('Generating support geometry with:', {
+      contactPoint: this.contactPoint.toArray(),
+      basePoint: this.basePoint.toArray(),
+      style: this.style,
+      diameter: this.diameter,
+      tipDiameter: this.tipDiameter,
+    });
+
     const height = this.contactPoint.y - this.basePoint.y;
+
+    if (height <= 0) {
+      console.error('Invalid support height:', height);
+      return this;
+    }
+
+    // Create a direction vector from base to contact point
+    const direction = new THREE.Vector3()
+      .subVectors(this.contactPoint, this.basePoint)
+      .normalize();
+
     const segments = 16; // Higher number for smoother cylinder
 
     switch (this.style) {
@@ -155,6 +196,9 @@ export class SupportObject extends SceneObject {
           const rotMatrix = new THREE.Matrix4().makeRotationY(rotationY);
           branchGeometry.applyMatrix4(rotMatrix);
 
+          // Position branches correctly
+          branchGeometry.translate(0, height * 0.8, 0);
+
           branchGeometries.push(branchGeometry);
         }
 
@@ -183,6 +227,10 @@ export class SupportObject extends SceneObject {
           segments
         );
 
+        // Position pillar and foot correctly relative to each other
+        pillarGeometry.translate(0, height * 0.475, 0);
+        footGeometry.translate(0, height * 0.025, 0);
+
         // Merge the pillar and foot
         this.geometry = this.mergeGeometries([pillarGeometry, footGeometry]);
         break;
@@ -203,14 +251,25 @@ export class SupportObject extends SceneObject {
 
     // Apply transformation to position the support
     if (this.geometry) {
-      // Position the support so its base is at the basePoint
-      // and it extends upward toward the contactPoint
-      const transformMatrix = new THREE.Matrix4();
+      // First, rotate the cylinder to align with our direction vector
+      // In three.js, cylinders are along the y-axis by default
+      if (direction.x !== 0 || direction.z !== 0) {
+        const yAxis = new THREE.Vector3(0, 1, 0);
+        const quaternion = new THREE.Quaternion().setFromUnitVectors(
+          yAxis,
+          direction
+        );
+        const rotationMatrix = new THREE.Matrix4().makeRotationFromQuaternion(
+          quaternion
+        );
+        this.geometry.applyMatrix4(rotationMatrix);
+      }
 
-      // Translate to position
+      // Now translate to the base position
+      const transformMatrix = new THREE.Matrix4();
       transformMatrix.makeTranslation(
         this.basePoint.x,
-        this.basePoint.y + height / 2, // Position half way up from base
+        this.basePoint.y,
         this.basePoint.z
       );
 
@@ -218,6 +277,19 @@ export class SupportObject extends SceneObject {
 
       // Update the bounding box
       this.updateBoundingBox();
+
+      console.log('Support geometry created successfully', {
+        boundingBox: {
+          min: this.boundingBox.min.toArray(),
+          max: this.boundingBox.max.toArray(),
+        },
+        connecting: {
+          from: this.basePoint.toArray(),
+          to: this.contactPoint.toArray(),
+        },
+      });
+    } else {
+      console.error('Failed to create support geometry');
     }
 
     return this;

@@ -91,20 +91,36 @@ export const loadSTL = (
 
 // Generate supports for a model - improved for resin printing
 export const generateSupports = (
-  geometry: THREE.BufferGeometry,
+  meshOrGeometry:
+    | THREE.Mesh
+    | { geometry: THREE.BufferGeometry; matrixWorld?: THREE.Matrix4 },
   supportDiameter: number = defaultPrintSettings.supportDiameter,
   supportTipDiameter: number = defaultPrintSettings.supportTipDiameter,
   supportContactDepth: number = defaultPrintSettings.supportContactDepth,
   overhangAngle: number = defaultPrintSettings.overhangAngle
 ): THREE.BufferGeometry[] => {
+  // Extract geometry and world matrix
+  const geometry =
+    'geometry' in meshOrGeometry ? meshOrGeometry.geometry : meshOrGeometry;
+  const worldMatrix =
+    'matrixWorld' in meshOrGeometry && meshOrGeometry.matrixWorld
+      ? meshOrGeometry.matrixWorld.clone()
+      : new THREE.Matrix4();
+
   // This is an improved support generation algorithm for resin printing
   const position = geometry.getAttribute('position');
   const normal = geometry.getAttribute('normal');
   const bbox = new THREE.Box3();
 
+  // Make a clone of the geometry that we can apply the world transform to
+  const transformedGeometry = geometry.clone();
+  transformedGeometry.applyMatrix4(worldMatrix);
+
   // Handle position attribute safely
   if (position) {
-    bbox.setFromBufferAttribute(position as THREE.BufferAttribute);
+    bbox.setFromBufferAttribute(
+      transformedGeometry.getAttribute('position') as THREE.BufferAttribute
+    );
   }
 
   // If we don't have position or normal data, return empty array
@@ -133,7 +149,9 @@ export const generateSupports = (
   const minDistance = gridSize * 0.8; // Minimum distance between supports
 
   // Create a single mesh from the geometry for accurate raycasting
-  const tempMesh = new THREE.Mesh(geometry);
+  const tempMesh = new THREE.Mesh(geometry.clone());
+  tempMesh.matrixWorld.copy(worldMatrix);
+  tempMesh.matrix.copy(worldMatrix);
   tempMesh.updateMatrix();
   tempMesh.updateMatrixWorld();
 
@@ -574,21 +592,56 @@ export const generatePerimeters = (
 
 // Function to generate supports for a model
 export function generateSupport(
-  contactPoint: [number, number, number],
-  basePoint: [number, number, number],
+  contactPoint: [number, number, number] | THREE.Vector3,
+  basePoint: [number, number, number] | THREE.Vector3,
   diameter: number,
   tipDiameter: number,
   style: 'standard' | 'conical' | 'tree' | 'skate' = 'standard'
 ): THREE.BufferGeometry {
+  // Debug: log input parameters
+  console.log('generateSupport function called with:', {
+    contactPoint: Array.isArray(contactPoint)
+      ? contactPoint
+      : contactPoint.toArray(),
+    basePoint: Array.isArray(basePoint) ? basePoint : basePoint.toArray(),
+    diameter,
+    tipDiameter,
+    style,
+  });
+
+  // Convert array points to Vector3 if needed
+  const contactVec = Array.isArray(contactPoint)
+    ? new THREE.Vector3(contactPoint[0], contactPoint[1], contactPoint[2])
+    : contactPoint.clone();
+
+  const baseVec = Array.isArray(basePoint)
+    ? new THREE.Vector3(basePoint[0], basePoint[1], basePoint[2])
+    : basePoint.clone();
+
+  // Calculate the height and direction vector
+  const height = contactVec.y - baseVec.y;
+
+  // Create a direction vector for proper alignment
+  const direction = new THREE.Vector3()
+    .subVectors(contactVec, baseVec)
+    .normalize();
+
+  if (height <= 0) {
+    console.error('Invalid support height:', height);
+    // Return a minimal geometry instead of erroring
+    return new THREE.BufferGeometry();
+  }
+
   // Create a support structure based on style
+  let geometry: THREE.BufferGeometry;
+
   switch (style) {
     case 'conical': {
       // Conical support with a wider base and narrow tip
-      const height = contactPoint[1] - basePoint[1];
       const segments = 16; // Higher number for smoother cylinder
 
       // Create a truncated cone shape (tapered cylinder)
-      const geometry = new THREE.CylinderGeometry(
+      geometry = new THREE.CylinderGeometry(
         tipDiameter / 2, // Top radius (tip)
         diameter / 2, // Bottom radius (base)
         height, // Height
@@ -597,19 +650,11 @@ export function generateSupport(
         false // Open-ended
       );
 
-      // Position the support correctly
-      geometry.translate(
-        basePoint[0], // Center X
-        basePoint[1] + height / 2, // Center Y (half height up from base)
-        basePoint[2] // Center Z
-      );
-
-      return geometry;
+      break;
     }
 
     case 'tree': {
       // Tree-style support with branches
-      const height = contactPoint[1] - basePoint[1];
       const segments = 8; // Fewer segments for efficiency
       const branchCount = 2; // Number of branches
 
@@ -620,13 +665,6 @@ export function generateSupport(
         height * 0.8, // Height (80% of total)
         segments,
         1
-      );
-
-      // Position the trunk
-      trunkGeometry.translate(
-        basePoint[0],
-        basePoint[1] + height * 0.4, // Position trunk
-        basePoint[2]
       );
 
       // Create branches
@@ -651,28 +689,19 @@ export function generateSupport(
         const rotMatrix = new THREE.Matrix4().makeRotationY(rotationY);
         branchGeometry.applyMatrix4(rotMatrix);
 
-        // Move to connect with the top of the trunk
-        branchGeometry.translate(
-          basePoint[0],
-          basePoint[1] + height * 0.8, // Position at top of trunk
-          basePoint[2]
-        );
+        // Translate branches to connect properly
+        branchGeometry.translate(0, height * 0.8, 0);
 
         branchGeometries.push(branchGeometry);
       }
 
       // Merge the trunk with branches
-      const mergedGeometry = mergeGeometries([
-        trunkGeometry,
-        ...branchGeometries,
-      ]);
-
-      return mergedGeometry;
+      geometry = mergeGeometries([trunkGeometry, ...branchGeometries]);
+      break;
     }
 
     case 'skate': {
       // Skate-style support with a small contact point and a wider "foot"
-      const height = contactPoint[1] - basePoint[1];
       const segments = 12;
 
       // Create the main pillar
@@ -692,47 +721,64 @@ export function generateSupport(
       );
 
       // Position the pillar and foot
-      pillarGeometry.translate(
-        basePoint[0],
-        basePoint[1] + height * 0.5 + height * 0.025, // Position half of its height up, plus half foot height
-        basePoint[2]
-      );
-
-      footGeometry.translate(
-        basePoint[0],
-        basePoint[1] + height * 0.025, // Position at bottom plus half foot height
-        basePoint[2]
-      );
+      pillarGeometry.translate(0, height * 0.475, 0);
+      footGeometry.translate(0, height * 0.025, 0);
 
       // Merge the pillar and foot
-      const mergedGeometry = mergeGeometries([pillarGeometry, footGeometry]);
-
-      return mergedGeometry;
+      geometry = mergeGeometries([pillarGeometry, footGeometry]);
+      break;
     }
 
-    case 'standard':
     default: {
       // Simple cylinder support
-      const height = contactPoint[1] - basePoint[1];
       const segments = 12;
 
-      const geometry = new THREE.CylinderGeometry(
+      geometry = new THREE.CylinderGeometry(
         diameter / 2, // Consistent diameter
         diameter / 2,
         height,
         segments
       );
-
-      // Position the support correctly
-      geometry.translate(
-        basePoint[0],
-        basePoint[1] + height / 2, // Position half way up
-        basePoint[2]
-      );
-
-      return geometry;
     }
   }
+
+  // By default, cylinderGeometry is centered at origin with y-axis as height
+  // We need to align it so that it connects basePoint to contactPoint
+
+  // First, rotate the cylinder to align with our direction
+  // In three.js, cylinders are along the y-axis by default
+  if (direction.x !== 0 || direction.z !== 0) {
+    // Create a quaternion to rotate the y-axis to our direction
+    const yAxis = new THREE.Vector3(0, 1, 0);
+    const quaternion = new THREE.Quaternion().setFromUnitVectors(
+      yAxis,
+      direction
+    );
+    const rotationMatrix = new THREE.Matrix4().makeRotationFromQuaternion(
+      quaternion
+    );
+
+    // Apply rotation
+    geometry.applyMatrix4(rotationMatrix);
+  }
+
+  // Now, position the support so the bottom is at the base point
+  const transformMatrix = new THREE.Matrix4();
+  transformMatrix.makeTranslation(baseVec.x, baseVec.y, baseVec.z);
+
+  geometry.applyMatrix4(transformMatrix);
+
+  // Debug output
+  console.log(
+    'Generated support geometry with height:',
+    height,
+    'connecting',
+    baseVec.toArray(),
+    'to',
+    contactVec.toArray()
+  );
+
+  return geometry;
 }
 
 // Helper to calculate the base point directly below a contact point

@@ -1,16 +1,11 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { Mesh, Vector3, Euler, BufferGeometry } from 'three';
 import * as THREE from 'three';
 import { TransformControls, Html } from '@react-three/drei';
 import { Model3D, PrintSettings } from '@/types';
-import {
-  generateSupports,
-  loadSTL,
-  defaultPrintSettings,
-  generateSupport,
-} from '@/utils/modelUtils';
+import { loadSTL, generateSupport } from '@/utils/modelUtils';
 
 interface ModelObjectProps {
   model: Model3D;
@@ -36,7 +31,7 @@ export default function ModelObject({
   onRotate,
   onScale,
   showSupports,
-  printSettings = defaultPrintSettings,
+  // printSettings is not used since we removed automatic support generation
   transformMode = 'translate',
   onCenterModel,
   onLayFlat,
@@ -46,9 +41,7 @@ export default function ModelObject({
   const meshRef = useRef<Mesh>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const transformRef = useRef<any>(null);
-  const [supportGeometries, setSupportGeometries] = useState<BufferGeometry[]>(
-    []
-  );
+  // supportGeometries removed as we're disabling automatic support generation
   const [manualSupportGeometries, setManualSupportGeometries] = useState<
     {
       geometry: BufferGeometry;
@@ -276,76 +269,6 @@ export default function ModelObject({
     }
   }, [isSelected, transformMode, isSupportMode]);
 
-  // Generate automatic support structures for overhangs
-  useEffect(() => {
-    let isMounted = true;
-
-    const generateSupportGeometries = async () => {
-      if (
-        geometry &&
-        showSupports &&
-        !isSupportMode && // Don't generate automatic supports in manual support mode
-        printSettings
-      ) {
-        try {
-          // Generate supports based on the current model transforms
-          const transformedGeometry = geometry.clone();
-
-          // Apply the model's transforms to the geometry
-          transformedGeometry.scale(
-            model.scale[0],
-            model.scale[1],
-            model.scale[2]
-          );
-
-          // Apply rotation (creating a matrix from Euler angles)
-          const rotationMatrix = new THREE.Matrix4().makeRotationFromEuler(
-            new THREE.Euler(
-              model.rotation[0],
-              model.rotation[1],
-              model.rotation[2]
-            )
-          );
-          transformedGeometry.applyMatrix4(rotationMatrix);
-
-          // Generate the supports
-          const supports = await generateSupports(
-            transformedGeometry,
-            printSettings.overhangAngle,
-            printSettings.supportDiameter,
-            printSettings.supportTipDiameter,
-            printSettings.supportContactDepth
-          );
-
-          if (isMounted) {
-            setSupportGeometries(supports);
-          }
-        } catch (error) {
-          console.error('Error generating supports:', error);
-        }
-      } else {
-        setSupportGeometries([]);
-      }
-    };
-
-    generateSupportGeometries();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [
-    geometry,
-    showSupports,
-    printSettings.supportDiameter,
-    printSettings.supportTipDiameter,
-    printSettings.supportContactDepth,
-    printSettings.overhangAngle,
-    model.position, // Re-generate supports when position changes
-    model.rotation, // Re-generate supports when rotation changes
-    model.scale, // Re-generate supports when scale changes
-    isSupportMode, // Re-evaluate when support mode changes
-  ]);
-
   // Generate geometries for manual supports
   useEffect(() => {
     if (!model.supports || !showSupports || !Array.isArray(model.supports)) {
@@ -506,8 +429,8 @@ export default function ModelObject({
           />
         </mesh>
 
-        {/* Auto-generated supports */}
-        {showSupports &&
+        {/* Auto-generated supports - disabled */}
+        {/* {showSupports &&
           !isSupportMode &&
           supportGeometries.map((supportGeometry, index) => (
             <mesh
@@ -522,9 +445,9 @@ export default function ModelObject({
                 opacity={0.8}
               />
             </mesh>
-          ))}
+          ))} */}
 
-        {/* Manual supports */}
+        {/* Manual supports - these still work */}
         {showSupports &&
           manualSupportGeometries.map((support) => (
             <mesh
