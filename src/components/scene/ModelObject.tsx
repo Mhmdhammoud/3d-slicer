@@ -48,44 +48,6 @@ export default function ModelObject({
   const [isLoading, setIsLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState(0);
 
-  // Center the model on the platform - used internally and can be triggered externally
-  const centerModel = () => {
-    if (meshRef.current && geometry) {
-      // Get the current bounding box
-      const bbox = new THREE.Box3().setFromObject(meshRef.current);
-      const center = new THREE.Vector3();
-      bbox.getCenter(center);
-
-      // Calculate the offset needed to center the model
-      const newPosition: [number, number, number] = [
-        -center.x,
-        -bbox.min.y, // Make sure bottom of model touches the bed
-        -center.z,
-      ];
-
-      onMove(newPosition);
-
-      // Notify parent component if callback provided
-      if (onCenterModel) {
-        onCenterModel();
-      }
-    }
-  };
-
-  // Lay the model flat on the platform - used internally and can be triggered externally
-  const layFlat = () => {
-    if (meshRef.current) {
-      // Reset rotation to lay flat on the platform
-      const newRotation: [number, number, number] = [0, 0, 0];
-      onRotate(newRotation);
-
-      // Notify parent component if callback provided
-      if (onLayFlat) {
-        onLayFlat();
-      }
-    }
-  };
-
   // Load the model geometry
   useEffect(() => {
     let isMounted = true;
@@ -271,7 +233,7 @@ export default function ModelObject({
     }
   }, [isSelected, transformMode]);
 
-  // Optimize supports generation by memoizing
+  // Optimize supports generation by memoizing and ensuring they follow the model
   useEffect(() => {
     let isMounted = true;
 
@@ -287,11 +249,21 @@ export default function ModelObject({
                 `Diameter: ${printSettings.supportDiameter}mm,`,
                 `Tip: ${printSettings.supportTipDiameter}mm,`,
                 `Contact depth: ${printSettings.supportContactDepth}mm,`,
-                `Overhang angle: ${printSettings.overhangAngle}°`
+                `Overhang angle: ${printSettings.overhangAngle}°`,
+                `Model position: (${model.position.join(', ')})`
               );
 
+              // Create a copy of the geometry that will be transformed according to model position/rotation
+              // This ensures supports are generated in the correct world position
+              const clonedGeometry = geometry.clone();
+
+              // Apply the model's current transformation to the cloned geometry
+              // This ensures supports are generated based on the current orientation
+              // NOTE: We don't transform here because the support points are calculated
+              // in local space then added to the group which inherits the model's transforms
+
               const supports = generateSupports(
-                geometry,
+                clonedGeometry,
                 printSettings.supportDiameter,
                 printSettings.supportTipDiameter,
                 printSettings.supportContactDepth,
@@ -323,6 +295,9 @@ export default function ModelObject({
     printSettings.supportTipDiameter,
     printSettings.supportContactDepth,
     printSettings.overhangAngle,
+    model.position, // Re-generate supports when position changes
+    model.rotation, // Re-generate supports when rotation changes
+    model.scale, // Re-generate supports when scale changes
   ]);
 
   const handleTransformChange = () => {
@@ -337,9 +312,39 @@ export default function ModelObject({
         .toArray() as [number, number, number];
       const scale = meshRef.current.scale.toArray() as [number, number, number];
 
+      // Update the model's transforms in the parent component
       onMove(position);
       onRotate(rotation);
       onScale(scale);
+
+      // If model transformations change and the center or layFlat functions are provided
+      // trigger them via callbacks
+      if (
+        position[0] !== model.position[0] ||
+        position[1] !== model.position[1] ||
+        position[2] !== model.position[2]
+      ) {
+        // Model was moved, if onCenterModel callback exists, can trigger it here
+        if (onCenterModel && position[0] === 0 && position[2] === 0) {
+          onCenterModel();
+        }
+      }
+
+      if (
+        rotation[0] !== model.rotation[0] ||
+        rotation[1] !== model.rotation[1] ||
+        rotation[2] !== model.rotation[2]
+      ) {
+        // Model was rotated, if onLayFlat callback exists, can trigger it here
+        if (
+          onLayFlat &&
+          rotation[0] === 0 &&
+          rotation[1] === 0 &&
+          rotation[2] === 0
+        ) {
+          onLayFlat();
+        }
+      }
     }
   };
 
@@ -401,22 +406,20 @@ export default function ModelObject({
       </group>
 
       {isSelected && (
-        <>
-          <TransformControls
-            ref={transformRef}
-            mode={transformMode}
-            onMouseUp={handleTransformChange}
-            onObjectChange={handleTransformChange}
-            size={0.7}
-            showX
-            showY
-            showZ
-            // Make the controls more sensitive and trackpad-friendly
-            translationSnap={0.1}
-            rotationSnap={Math.PI / 36} // 5 degrees
-            scaleSnap={0.05}
-          />
-        </>
+        <TransformControls
+          ref={transformRef}
+          mode={transformMode}
+          onMouseUp={handleTransformChange}
+          onObjectChange={handleTransformChange}
+          size={0.7}
+          showX
+          showY
+          showZ
+          // Make the controls more sensitive and trackpad-friendly
+          translationSnap={0.1}
+          rotationSnap={Math.PI / 36} // 5 degrees
+          scaleSnap={0.05}
+        />
       )}
     </>
   );

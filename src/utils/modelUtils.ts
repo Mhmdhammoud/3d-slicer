@@ -50,12 +50,8 @@ export const loadSTL = (
 ): Promise<THREE.BufferGeometry> => {
   return new Promise<THREE.BufferGeometry>((resolve, reject) => {
     if (!url) {
-      // Fallback to cube if no URL provided
-      const geometry = new THREE.BoxGeometry(5, 5, 5);
-      setTimeout(() => {
-        if (onProgress) onProgress(100);
-        resolve(geometry);
-      }, 500);
+      console.error('No URL provided to loadSTL');
+      reject(new Error('No model URL provided'));
       return;
     }
 
@@ -67,6 +63,7 @@ export const loadSTL = (
       return;
     }
 
+    console.log('Loading STL from URL:', url);
     const loader = new STLLoader();
     loader.load(
       url,
@@ -74,6 +71,7 @@ export const loadSTL = (
         // Add to cache
         stlCache[url] = geometry;
         if (onProgress) onProgress(100);
+        console.log('STL loaded successfully');
         resolve(geometry);
       },
       (xhr: ProgressEvent) => {
@@ -117,8 +115,8 @@ export const generateSupports = (
   const supports: THREE.BufferGeometry[] = [];
 
   // For better visualization, create a grid of potential support points
-  // Larger grid spacing for heavier areas, finer for detailed areas
-  const gridSize = 1.0; // Base grid spacing
+  // Smaller grid spacing for more accurate support placement
+  const gridSize = 0.5; // Finer grid for better support placement
 
   // Create a reference vector pointing down (negative y-axis)
   const downVector = new THREE.Vector3(0, -1, 0);
@@ -132,55 +130,65 @@ export const generateSupports = (
   const supportPoints = new Map();
   const minDistance = gridSize * 0.8; // Minimum distance between supports
 
+  // Create a single mesh from the geometry for accurate raycasting
+  const tempMesh = new THREE.Mesh(geometry);
+  tempMesh.updateMatrix();
+  tempMesh.updateMatrixWorld();
+
   // Analyze the geometry to find faces that need support
+  // Scan approach: Create a grid on the XZ plane and scan upward
   for (let x = min.x; x <= max.x; x += gridSize) {
     for (let z = min.z; z <= max.z; z += gridSize) {
       // Cast a ray from above to find where we might need supports
-      const raycaster = new THREE.Raycaster(
-        new THREE.Vector3(x, max.y + 1, z),
-        downVector
-      );
+      // Start point is above the model's bounding box
+      const rayStart = new THREE.Vector3(x, max.y + 2, z);
+      const raycaster = new THREE.Raycaster(rayStart, downVector);
 
-      // Create a temporary mesh for raycasting
-      const tempMesh = new THREE.Mesh(geometry);
+      // Use the mesh for accurate raycasting with the current transformation
       const intersects = raycaster.intersectObject(tempMesh);
 
       if (intersects.length > 0) {
-        const intersection = intersects[0];
+        // Sort intersections by distance to get all layer intersections
+        intersects.sort((a, b) => a.distance - b.distance);
 
-        // Check if this face has an overhang (normal pointing downward too much)
-        if (intersection.face) {
-          const normalVec = intersection.face.normal.clone();
+        // Process each intersection
+        for (const intersection of intersects) {
+          // Only process faces that have normals
+          if (intersection.face) {
+            const normalVec = intersection.face.normal.clone();
 
-          // Transform the normal to world space
-          normalVec.transformDirection(tempMesh.matrixWorld);
+            // Transform the normal to world space based on the mesh's matrix
+            normalVec.transformDirection(tempMesh.matrixWorld);
 
-          // Calculate the angle between the normal and down vector
-          const angle = THREE.MathUtils.radToDeg(
-            Math.acos(normalVec.dot(new THREE.Vector3(0, 1, 0)))
-          );
+            // Calculate the angle between the normal and up vector
+            // For resin printing, we're interested in faces pointing downward
+            const angle = THREE.MathUtils.radToDeg(
+              Math.acos(normalVec.dot(new THREE.Vector3(0, 1, 0)))
+            );
 
-          // If the angle exceeds our threshold, add a support
-          if (angle > overhangAngle) {
-            const point = intersection.point;
+            // If the angle exceeds our threshold, this face needs support
+            if (angle > overhangAngle) {
+              const point = intersection.point;
 
-            // Only add support if the point is above the bed
-            if (point.y > 0.1) {
-              // Check if there's already a support point nearby
-              const key = `${Math.round(point.x / minDistance)},${Math.round(
-                point.z / minDistance
-              )}`;
-              if (!supportPoints.has(key)) {
-                supportPoints.set(key, point);
+              // Only add support if the point is above the bed
+              if (point.y > 0.05) {
+                // Create unique key based on grid positions to prevent overlapping supports
+                const key = `${Math.round(point.x / minDistance)},${Math.round(
+                  point.z / minDistance
+                )}`;
 
-                // Create resin-style support with tapered tip
-                addResinSupport(
-                  supports,
-                  point,
-                  pillarRadius,
-                  tipRadius,
-                  contactDepth
-                );
+                if (!supportPoints.has(key)) {
+                  supportPoints.set(key, point);
+
+                  // Create resin-style support with tapered tip
+                  addResinSupport(
+                    supports,
+                    point,
+                    pillarRadius,
+                    tipRadius,
+                    contactDepth
+                  );
+                }
               }
             }
           }
@@ -189,10 +197,13 @@ export const generateSupports = (
     }
   }
 
-  // If no supports were generated, add a sample one
+  // If no supports were generated, add a sample one at center (for demo purposes)
   if (supports.length === 0) {
     const center = new THREE.Vector3();
     bbox.getCenter(center);
+
+    // Ensure the center point is above the bottom of the model
+    center.y = Math.max(center.y, min.y + 0.1);
 
     addResinSupport(supports, center, pillarRadius, tipRadius, contactDepth);
   }
@@ -208,32 +219,43 @@ function addResinSupport(
   tipRadius: number,
   contactDepth: number
 ) {
+  // Ensure point.y is never negative - supports should always go to the bed
+  const validY = Math.max(point.y, contactDepth);
+
   // Create the main support pillar (from bed to just below the contact point)
-  const pillarHeight = point.y - contactDepth;
+  const pillarHeight = validY - contactDepth;
 
-  // Create main pillar
-  const pillarGeometry = new THREE.CylinderGeometry(
-    pillarRadius, // top radius
-    pillarRadius * 1.5, // slightly wider at the base for stability
-    pillarHeight,
-    6 // segment count
-  );
+  // Only create pillar if there's any height (model isn't directly on the bed)
+  if (pillarHeight > 0.01) {
+    // Create main pillar
+    const pillarGeometry = new THREE.CylinderGeometry(
+      pillarRadius, // top radius
+      pillarRadius * 1.5, // slightly wider at the base for stability
+      pillarHeight,
+      6 // segment count
+    );
 
-  // Position the pillar
-  pillarGeometry.translate(point.x, pillarHeight / 2, point.z);
-  supports.push(pillarGeometry);
+    // Position the pillar - bottom at the bed level, top at contact point
+    pillarGeometry.translate(point.x, pillarHeight / 2, point.z);
+    supports.push(pillarGeometry);
+  }
 
   // Create the tapered tip that connects to the model
-  const tipHeight = contactDepth * 2; // tip height
+  // Tip height is proportional to the diameter differences for proper taper
+  const tipHeight = Math.max(contactDepth * 2, tipRadius * 4); // tip height based on contact depth or minimum size
+
   const tipGeometry = new THREE.CylinderGeometry(
     tipRadius, // top radius (smaller contact point)
     pillarRadius, // bottom radius (matches pillar top)
     tipHeight,
-    6
+    6 // segment count
   );
 
-  // Position the tip at the top of the pillar
-  tipGeometry.translate(point.x, pillarHeight + tipHeight / 2, point.z);
+  // Position the tip to connect to the model
+  // If pillar exists, place on top of pillar, otherwise start from bed
+  const tipY =
+    pillarHeight > 0.01 ? pillarHeight + tipHeight / 2 : tipHeight / 2;
+  tipGeometry.translate(point.x, tipY, point.z);
   supports.push(tipGeometry);
 }
 
@@ -255,38 +277,42 @@ export const sliceModel = (
   const modelHeight = max.y - min.y;
   const layerCount = Math.ceil(modelHeight / layerHeight);
 
-  console.log('Model dimensions:', {
+  console.log('Slicing model - dimensions:', {
     width: max.x - min.x,
     height: modelHeight,
     depth: max.z - min.z,
     layers: layerCount,
+    layerHeight: layerHeight,
   });
 
   const slices: THREE.BufferGeometry[] = [];
 
-  // For resin printing, slices are from the bottom up (opposite of FDM)
+  // For resin printing, slices are from the bottom up
   for (let i = 0; i < layerCount; i++) {
     const sliceY = min.y + i * layerHeight;
 
-    // Create a slice geometry resembling the actual model at this layer
-    // Use the model's actual width and depth
+    // Define the slice height
+    const sliceThickness = layerHeight * 0.7; // Thinner for better visualization
+
+    // Create a box representing this slice layer (will be used for visualization)
     const sliceGeometry = new THREE.BoxGeometry(
       max.x - min.x,
-      layerHeight * 0.5, // Thinner for better visualization
+      sliceThickness,
       max.z - min.z
     );
 
     // Position the slice at the correct height
     sliceGeometry.translate(
-      (min.x + max.x) / 2, // Center X
-      sliceY + layerHeight / 2, // Position at the correct layer
-      (min.z + max.z) / 2 // Center Z
+      (min.x + max.x) / 2,
+      sliceY + sliceThickness / 2,
+      (min.z + max.z) / 2
     );
 
     // Add the slice to our collection
     slices.push(sliceGeometry);
   }
 
+  console.log(`Created ${slices.length} slices`);
   return slices;
 };
 

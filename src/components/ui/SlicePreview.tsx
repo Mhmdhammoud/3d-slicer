@@ -395,6 +395,20 @@ export default function SlicePreview({
               {/* Add a helper axis to show orientation */}
               <axesHelper args={[5]} />
 
+              {/* Show the original model with transparency for reference */}
+              {geometry && (
+                <mesh position={[0, 0, 0]}>
+                  <primitive object={geometry} />
+                  <meshStandardMaterial
+                    color="#335577"
+                    transparent
+                    opacity={0.15}
+                    wireframe={false}
+                  />
+                </mesh>
+              )}
+
+              {/* Show the current slice */}
               {slices.length > 0 && currentLayer < slices.length && (
                 <mesh>
                   <primitive object={slices[currentLayer]} />
@@ -653,6 +667,41 @@ export default function SlicePreview({
               </div>
 
               <div>
+                <h4 className="font-medium mb-1">Model Information</h4>
+                <div className="bg-gray-800 p-3 rounded mb-3">
+                  <div className="flex justify-between mb-1">
+                    <span>Dimensions:</span>
+                    <span>
+                      {size.x.toFixed(2)} x {size.y.toFixed(2)} x{' '}
+                      {size.z.toFixed(2)} cm
+                    </span>
+                  </div>
+                  <div className="flex justify-between mb-1">
+                    <span>Volume:</span>
+                    <span>{volume.toFixed(2)} cm³</span>
+                  </div>
+                  <div className="flex justify-between mb-1">
+                    <span>Vertices:</span>
+                    <span>
+                      {geometry
+                        .getAttribute('position')
+                        ?.count.toLocaleString() || 0}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Memory:</span>
+                    <span>
+                      {(
+                        (geometry.getAttribute('position')?.array.byteLength ||
+                          0) /
+                        1024 /
+                        1024
+                      ).toFixed(2)}{' '}
+                      MB
+                    </span>
+                  </div>
+                </div>
+
                 <h4 className="font-medium mb-1">Print Statistics</h4>
                 <div className="bg-gray-800 p-3 rounded">
                   <div className="flex justify-between mb-2">

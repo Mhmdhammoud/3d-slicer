@@ -15,6 +15,7 @@ interface SidebarProps {
   showSupports: boolean;
   onToggleSupports: (show: boolean) => void;
   onPrint: () => void;
+  isProcessing?: boolean;
 }
 
 export default function Sidebar({
@@ -28,6 +29,7 @@ export default function Sidebar({
   showSupports,
   onToggleSupports,
   onPrint,
+  isProcessing = false,
 }: SidebarProps) {
   const [activeTab, setActiveTab] = useState<
     'models' | 'settings' | 'advanced'
@@ -479,29 +481,33 @@ export default function Sidebar({
               </div>
             </div>
           </div>
+
+          <div className="mt-auto pt-4">
+            <button
+              className={`w-full p-3 rounded font-bold ${
+                isProcessing
+                  ? 'bg-gray-500 cursor-not-allowed'
+                  : 'bg-green-600 hover:bg-green-500'
+              }`}
+              onClick={onPrint}
+              disabled={isProcessing}
+            >
+              {isProcessing ? 'Processing...' : 'Slice & Preview'}
+            </button>
+          </div>
         </div>
       )}
 
       <div className="mt-4 space-y-2">
         <button
-          onClick={onPrint}
-          className="w-full bg-green-600 hover:bg-green-500 p-3 rounded font-semibold"
+          className="w-full bg-blue-600 hover:bg-blue-500 p-3 rounded font-semibold"
           disabled={models.length === 0}
         >
-          Slice & Preview
+          Save Project
         </button>
-
-        <div className="flex gap-2">
-          <button
-            className="flex-1 bg-blue-600 hover:bg-blue-500 p-2 rounded font-semibold"
-            disabled={models.length === 0}
-          >
-            Save Project
-          </button>
-          <button className="flex-1 bg-gray-700 hover:bg-gray-600 p-2 rounded font-semibold">
-            Reset Settings
-          </button>
-        </div>
+        <button className="flex-1 bg-gray-700 hover:bg-gray-600 p-2 rounded font-semibold">
+          Reset Settings
+        </button>
       </div>
     </div>
   );

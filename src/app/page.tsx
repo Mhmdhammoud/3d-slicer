@@ -8,6 +8,7 @@ import SlicePreview from '@/components/ui/SlicePreview';
 import { Model3D, PrintSettings } from '@/types';
 import { defaultPrintSettings, loadSTL } from '@/utils/modelUtils';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export default function Home() {
   const [models, setModels] = useState<Model3D[]>([]);
@@ -21,6 +22,7 @@ export default function Home() {
   const [showSlicePreview, setShowSlicePreview] = useState(false);
   const [previewGeometry, setPreviewGeometry] =
     useState<THREE.BufferGeometry | null>(null);
+  const [isProcessing, setIsProcessing] = useState(false);
 
   const handleSelectModel = (id: string) => {
     setSelectedModelId(id === selectedModelId ? null : id);
@@ -93,14 +95,84 @@ export default function Home() {
   const handlePrint = async () => {
     if (models.length > 0) {
       try {
-        // In a real application, we would load the actual model
-        // For this demo, we'll create a placeholder geometry
-        const geometry = await loadSTL();
-        setPreviewGeometry(geometry);
-        setShowSlicePreview(true);
+        setIsProcessing(true);
+
+        // Create a collection for all model geometries
+        const allModelGeometries: THREE.BufferGeometry[] = [];
+
+        // Load all models on the bed
+        for (const model of models) {
+          try {
+            console.log(
+              `Loading model for preview: ${model.name} (${model.url})`
+            );
+
+            // Load the actual model geometry
+            const geometry = await loadSTL(model.url, (progress) => {
+              console.log(`Loading model ${model.id}: ${progress.toFixed(0)}%`);
+            });
+
+            if (!geometry) continue;
+
+            // Clone the geometry and apply transformations
+            const transformedGeometry = geometry.clone();
+
+            // Apply transforms in the correct order: scale, rotation, then position
+            transformedGeometry.scale(
+              model.scale[0],
+              model.scale[1],
+              model.scale[2]
+            );
+
+            // Apply rotation (creating a matrix from Euler angles)
+            const rotationMatrix = new THREE.Matrix4().makeRotationFromEuler(
+              new THREE.Euler(
+                model.rotation[0],
+                model.rotation[1],
+                model.rotation[2]
+              )
+            );
+            transformedGeometry.applyMatrix4(rotationMatrix);
+
+            // Apply position
+            transformedGeometry.translate(
+              model.position[0],
+              model.position[1],
+              model.position[2]
+            );
+
+            // Add to our collection
+            allModelGeometries.push(transformedGeometry);
+          } catch (error) {
+            console.error(`Error loading model ${model.id}:`, error);
+          }
+        }
+
+        // If we have geometries, merge them
+        if (allModelGeometries.length > 0) {
+          console.log(
+            `Merging ${allModelGeometries.length} models for slicing`
+          );
+
+          const mergedGeometry = mergeGeometries(allModelGeometries);
+
+          if (!mergedGeometry) {
+            throw new Error('Failed to merge model geometries');
+          }
+
+          setPreviewGeometry(mergedGeometry);
+          setShowSlicePreview(true);
+        } else {
+          throw new Error('No valid models to print');
+        }
       } catch (error) {
-        console.error('Error loading model for preview:', error);
+        console.error('Error preparing models for printing:', error);
+        alert('Failed to prepare models for printing. Please try again.');
+      } finally {
+        setIsProcessing(false);
       }
+    } else {
+      alert('Please add at least one model before printing.');
     }
   };
 
@@ -118,6 +190,7 @@ export default function Home() {
           showSupports={showSupports}
           onToggleSupports={setShowSupports}
           onPrint={handlePrint}
+          isProcessing={isProcessing}
         />
 
         <div className="flex-1 flex flex-col">
