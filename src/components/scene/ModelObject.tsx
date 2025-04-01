@@ -25,6 +25,7 @@ interface ModelObjectProps {
   onCenterModel?: () => void;
   onLayFlat?: () => void;
   isSupportMode?: boolean;
+  onDeleteSupport?: (modelId: string, supportId: string) => void;
 }
 
 export default function ModelObject({
@@ -40,6 +41,7 @@ export default function ModelObject({
   onCenterModel,
   onLayFlat,
   isSupportMode = false,
+  onDeleteSupport,
 }: ModelObjectProps) {
   const meshRef = useRef<Mesh>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -56,6 +58,9 @@ export default function ModelObject({
   const [geometry, setGeometry] = useState<BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState(0);
+  const [selectedSupportId, setSelectedSupportId] = useState<string | null>(
+    null
+  );
 
   // Load the model geometry
   useEffect(() => {
@@ -415,6 +420,46 @@ export default function ModelObject({
     }
   };
 
+  // Handle support click
+  const handleSupportClick = (
+    e: { stopPropagation: () => void },
+    supportId: string
+  ) => {
+    e.stopPropagation(); // Prevent model selection
+
+    // Toggle support selection
+    setSelectedSupportId((prev) => (prev === supportId ? null : supportId));
+  };
+
+  // Handle keyboard events for deleting selected support
+  useEffect(() => {
+    if (!selectedSupportId) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Delete or Backspace key pressed
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedSupportId && onDeleteSupport) {
+          onDeleteSupport(model.id, selectedSupportId);
+          setSelectedSupportId(null);
+        }
+      }
+      // Escape key to deselect
+      else if (e.key === 'Escape') {
+        setSelectedSupportId(null);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [selectedSupportId, onDeleteSupport, model.id]);
+
+  // Clear selected support when changing models
+  useEffect(() => {
+    setSelectedSupportId(null);
+  }, [model.id, isSupportMode]);
+
   if (isLoading) {
     return (
       <group position={new Vector3(...model.position)}>
@@ -486,16 +531,40 @@ export default function ModelObject({
               key={support.supportId}
               geometry={support.geometry}
               castShadow
+              onClick={(e) => handleSupportClick(e, support.supportId)}
             >
               <meshStandardMaterial
-                color="#55aacc"
+                color={
+                  selectedSupportId === support.supportId
+                    ? '#ff5555'
+                    : '#55aacc'
+                }
                 roughness={0.7}
                 transparent
                 opacity={0.9}
+                emissive={
+                  selectedSupportId === support.supportId
+                    ? '#880000'
+                    : '#000000'
+                }
+                emissiveIntensity={
+                  selectedSupportId === support.supportId ? 0.5 : 0
+                }
               />
             </mesh>
           ))}
       </group>
+
+      {/* Keyboard shortcut hint */}
+      {selectedSupportId && (
+        <group position={[0, -5, 0]}>
+          <Html center position={[0, 10, 0]}>
+            <div className="bg-gray-800 text-white px-3 py-1 rounded-md text-sm opacity-90">
+              Press Delete or Backspace to remove selected support
+            </div>
+          </Html>
+        </group>
+      )}
 
       {isSelected && !isSupportMode && (
         <TransformControls

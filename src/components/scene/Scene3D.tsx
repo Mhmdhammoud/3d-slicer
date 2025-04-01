@@ -49,6 +49,7 @@ export default function Scene3D({
   );
   const [localPrintSettings, setLocalPrintSettings] =
     useState<PrintSettings>(printSettings);
+  const [notification, setNotification] = useState<string | null>(null);
 
   // Sync local print settings with parent props
   useEffect(() => {
@@ -56,6 +57,19 @@ export default function Scene3D({
     setLocalSupportDiameter(printSettings.supportDiameter);
     setLocalSupportTipDiameter(printSettings.supportTipDiameter);
   }, [printSettings]);
+
+  // Clear notification after timeout
+  useEffect(() => {
+    if (notification) {
+      const timer = setTimeout(() => {
+        setNotification(null);
+      }, 3000);
+
+      return () => {
+        clearTimeout(timer);
+      };
+    }
+  }, [notification]);
 
   // Ensure model stays on build plate
   const enforceBuildPlateConstraints = (model: Model3D): Model3D => {
@@ -234,6 +248,31 @@ export default function Scene3D({
     onModelUpdate([...models]);
   };
 
+  // Handler for deleting supports
+  const handleDeleteSupport = (modelId: string, supportId: string) => {
+    if (!onModelUpdate) return;
+
+    // Find the model
+    const targetModel = models.find((m) => m.id === modelId);
+    if (!targetModel || !targetModel.supports) return;
+
+    // Create a copy of the model with the support removed
+    const updatedModel = {
+      ...targetModel,
+      supports: targetModel.supports.filter(
+        (support) => support.id !== supportId
+      ),
+    };
+
+    // Update all models, replacing the one with the deleted support
+    const updatedModels = models.map((model) =>
+      model.id === modelId ? updatedModel : model
+    );
+
+    // Notify parent component of the update
+    onModelUpdate(updatedModels);
+  };
+
   return (
     <div className="w-full h-full relative">
       {isConnected && (
@@ -270,6 +309,13 @@ export default function Scene3D({
         </button>
       </div>
 
+      {/* Notification */}
+      {notification && (
+        <div className="absolute top-16 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-4 py-2 rounded-lg shadow-lg z-20 transition-opacity duration-300 opacity-90">
+          {notification}
+        </div>
+      )}
+
       <Canvas shadows onContextMenu={handleCanvasRightClick}>
         <ambientLight intensity={0.5} />
         <directionalLight
@@ -302,6 +348,7 @@ export default function Scene3D({
             onCenterModel={() => onCenter(model.id)}
             onLayFlat={() => onLayFlat(model.id)}
             isSupportMode={isSupportMode}
+            onDeleteSupport={handleDeleteSupport}
           />
         ))}
 
