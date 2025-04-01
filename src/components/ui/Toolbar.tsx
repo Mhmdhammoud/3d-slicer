@@ -9,6 +9,8 @@ interface ToolbarProps {
   onDuplicate: () => void;
   onCenter: () => void;
   onLayFlat: () => void;
+  useAdvancedScene?: boolean;
+  onToggleSceneMode?: () => void;
 }
 
 export default function Toolbar({
@@ -18,6 +20,8 @@ export default function Toolbar({
   onDuplicate,
   onCenter,
   onLayFlat,
+  useAdvancedScene = false,
+  onToggleSceneMode,
 }: ToolbarProps) {
   const [showHelp, setShowHelp] = useState(false);
 
@@ -29,7 +33,7 @@ export default function Toolbar({
             transformMode === 'translate' ? 'bg-blue-600' : 'bg-gray-700'
           }`}
           onClick={() => onChangeTransformMode('translate')}
-          disabled={!selectedModelId}
+          disabled={!selectedModelId || useAdvancedScene}
         >
           Move
         </button>
@@ -38,7 +42,7 @@ export default function Toolbar({
             transformMode === 'rotate' ? 'bg-blue-600' : 'bg-gray-700'
           }`}
           onClick={() => onChangeTransformMode('rotate')}
-          disabled={!selectedModelId}
+          disabled={!selectedModelId || useAdvancedScene}
         >
           Rotate
         </button>
@@ -47,31 +51,42 @@ export default function Toolbar({
             transformMode === 'scale' ? 'bg-blue-600' : 'bg-gray-700'
           }`}
           onClick={() => onChangeTransformMode('scale')}
-          disabled={!selectedModelId}
+          disabled={!selectedModelId || useAdvancedScene}
         >
           Scale
         </button>
+
+        {onToggleSceneMode && (
+          <button
+            className={`p-2 rounded ${
+              useAdvancedScene ? 'bg-green-600' : 'bg-gray-700'
+            }`}
+            onClick={onToggleSceneMode}
+          >
+            {useAdvancedScene ? 'Simple Mode' : 'Advanced Mode'}
+          </button>
+        )}
       </div>
 
       <div className="flex gap-2">
         <button
           className="p-2 rounded bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:hover:bg-gray-700"
           onClick={onDuplicate}
-          disabled={!selectedModelId}
+          disabled={!selectedModelId || useAdvancedScene}
         >
           Duplicate
         </button>
         <button
           className="p-2 rounded bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:hover:bg-gray-700"
           onClick={onCenter}
-          disabled={!selectedModelId}
+          disabled={!selectedModelId || useAdvancedScene}
         >
           Center
         </button>
         <button
           className="p-2 rounded bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:hover:bg-gray-700"
           onClick={onLayFlat}
-          disabled={!selectedModelId}
+          disabled={!selectedModelId || useAdvancedScene}
         >
           Lay Flat
         </button>
@@ -128,6 +143,17 @@ export default function Toolbar({
               positioning
             </li>
           </ul>
+
+          {useAdvancedScene && (
+            <div className="mt-2 pt-2 border-t border-gray-700">
+              <h4 className="font-bold mb-1">Advanced Mode:</h4>
+              <p>
+                Advanced mode provides additional features like support
+                creation, object groups, and more sophisticated manipulation
+                tools.
+              </p>
+            </div>
+          )}
 
           <button
             onClick={() => setShowHelp(false)}

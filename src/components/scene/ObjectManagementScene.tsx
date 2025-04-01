@@ -8,9 +8,11 @@ import { SceneRegistry } from '@/utils/SceneRegistry';
 import { SupportObject, SupportStyle } from '@/types/SupportObject';
 import { ObjectType } from '@/types/SceneObject';
 import SceneObject3D from './SceneObject3D';
+import { ModelObject } from '@/types/ModelObject';
 import ObjectSelectionManager, {
   TransformMode,
 } from './ObjectSelectionManager';
+import { v4 as uuidv4 } from 'uuid';
 
 // Props for the scene component
 interface ObjectManagementSceneProps {
@@ -51,6 +53,9 @@ export default function ObjectManagementScene({
     null
   );
 
+  // Ref for file input
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   // Effect to notify about scene changes
   useEffect(() => {
     if (!onSceneChange) return;
@@ -66,6 +71,9 @@ export default function ObjectManagementScene({
     registry.addEventListener('remove', handleSceneChange);
     registry.addEventListener('update', handleSceneChange);
 
+    // Initial notification
+    onSceneChange(registry);
+
     // Cleanup on unmount
     return () => {
       registry.removeEventListener('add', handleSceneChange);
@@ -73,6 +81,50 @@ export default function ObjectManagementScene({
       registry.removeEventListener('update', handleSceneChange);
     };
   }, [onSceneChange]);
+
+  // Handle file selection for model upload
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files;
+    if (!files || files.length === 0) return;
+
+    // Process each file
+    Array.from(files).forEach((file) => {
+      // Create a unique URL for the file
+      const fileUrl = URL.createObjectURL(file);
+
+      // Get base filename (without extension)
+      const fileName = file.name.replace(/\.[^/.]+$/, '');
+
+      // Create a new model object
+      const modelObject = new ModelObject({
+        id: uuidv4(),
+        name: fileName,
+        url: fileUrl,
+        position: new THREE.Vector3(0, 0, 0),
+        rotation: new THREE.Euler(0, 0, 0),
+        scale: new THREE.Vector3(1, 1, 1),
+      });
+
+      // Add to registry
+      const modelId = registryRef.current.addObject(modelObject);
+
+      // Select the newly added model
+      registryRef.current.clearSelection();
+      registryRef.current.selectObject(modelId);
+    });
+
+    // Reset the file input
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  // Trigger file dialog
+  const openFileDialog = () => {
+    if (fileInputRef.current) {
+      fileInputRef.current.click();
+    }
+  };
 
   // Handle selection changes
   const handleSelectionChange = (selectedIds: string[]) => {
@@ -305,6 +357,16 @@ export default function ObjectManagementScene({
 
   return (
     <div className="w-full h-full relative">
+      {/* Hidden file input for model upload */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        onChange={handleFileChange}
+        accept=".stl"
+        multiple
+        style={{ display: 'none' }}
+      />
+
       {/* Transform mode controls */}
       <div className="absolute top-2 left-2 z-10 flex gap-2">
         <button
@@ -333,6 +395,15 @@ export default function ObjectManagementScene({
           title="Scale (S)"
         >
           <span>Scale</span>
+        </button>
+
+        {/* Add STL model button */}
+        <button
+          onClick={openFileDialog}
+          className="p-2 bg-green-600 rounded"
+          title="Add STL File"
+        >
+          <span>Add STL</span>
         </button>
       </div>
 

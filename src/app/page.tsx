@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import Scene3D from '@/components/scene/Scene3D';
+import ObjectManagementScene from '@/components/scene/ObjectManagementScene';
 import Sidebar from '@/components/ui/Sidebar';
 import Toolbar from '@/components/ui/Toolbar';
 import SlicePreview from '@/components/ui/SlicePreview';
@@ -9,6 +10,9 @@ import { Model3D, PrintSettings } from '@/types';
 import { defaultPrintSettings, loadSTL } from '@/utils/modelUtils';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { SceneRegistry } from '@/utils/SceneRegistry';
+import { ModelObject } from '@/types/ModelObject';
+import { ObjectType } from '@/types/SceneObject';
 
 export default function Home() {
   const [models, setModels] = useState<Model3D[]>([]);
@@ -23,19 +27,78 @@ export default function Home() {
   const [previewGeometry, setPreviewGeometry] =
     useState<THREE.BufferGeometry | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [useAdvancedScene, setUseAdvancedScene] = useState(false);
+  const sceneRegistryRef = useRef<SceneRegistry | null>(null);
+
+  // Effect to update the advanced scene when models change
+  useEffect(() => {
+    if (useAdvancedScene && sceneRegistryRef.current) {
+      // Clear existing objects in registry
+      const existingIds = sceneRegistryRef.current
+        .getAllObjects()
+        .map((obj) => obj.id);
+      existingIds.forEach((id) => sceneRegistryRef.current?.removeObject(id));
+
+      // Add all current models to registry
+      models.forEach((model) => {
+        // Create a new ModelObject (advanced scene object type)
+        const modelObject = new ModelObject({
+          id: model.id,
+          name: model.name,
+          url: model.url,
+          position: new THREE.Vector3(...model.position),
+          rotation: new THREE.Euler(...model.rotation),
+          scale: new THREE.Vector3(...model.scale),
+        });
+
+        // Add to registry
+        sceneRegistryRef.current?.addObject(modelObject);
+      });
+
+      // Set selection
+      if (selectedModelId) {
+        sceneRegistryRef.current.selectObject(selectedModelId);
+      }
+    }
+  }, [models, selectedModelId, useAdvancedScene]);
 
   const handleSelectModel = (id: string) => {
     setSelectedModelId(id === selectedModelId ? null : id);
   };
 
   const handleAddModel = (model: Model3D) => {
+    // Add to the standard model collection
     setModels([...models, model]);
+
+    // If advanced scene is active, also add to the registry
+    if (useAdvancedScene && sceneRegistryRef.current) {
+      // Create a new ModelObject
+      const modelObject = new ModelObject({
+        id: model.id,
+        name: model.name,
+        url: model.url,
+        position: new THREE.Vector3(...model.position),
+        rotation: new THREE.Euler(...model.rotation),
+        scale: new THREE.Vector3(...model.scale),
+      });
+
+      // Add to registry
+      sceneRegistryRef.current.addObject(modelObject);
+    }
   };
 
   const handleRemoveModel = (id: string) => {
+    // Remove from standard model collection
     setModels(models.filter((model) => model.id !== id));
+
+    // Clear selection if needed
     if (selectedModelId === id) {
       setSelectedModelId(null);
+    }
+
+    // If advanced scene is active, also remove from registry
+    if (useAdvancedScene && sceneRegistryRef.current) {
+      sceneRegistryRef.current.removeObject(id);
     }
   };
 
@@ -176,6 +239,65 @@ export default function Home() {
     }
   };
 
+  const handleToggleSceneMode = () => {
+    setUseAdvancedScene(!useAdvancedScene);
+  };
+
+  const handleSceneChange = (registry: SceneRegistry) => {
+    // Store reference to the registry
+    sceneRegistryRef.current = registry;
+
+    // Handle changes from the advanced scene
+    console.log('Scene registry updated');
+
+    // Convert objects from registry back to Model3D format
+    // and update the models state
+    const advancedSceneModels = registry.getObjectsByType(ObjectType.MODEL);
+
+    if (advancedSceneModels.length > 0) {
+      const convertedModels: Model3D[] = advancedSceneModels.map((obj) => {
+        // Cast to ModelObject to get URL
+        const modelObj = obj as ModelObject;
+
+        // Convert ModelObject to Model3D
+        return {
+          id: obj.id,
+          name: obj.name,
+          url: modelObj.url || '',
+          position: [obj.position.x, obj.position.y, obj.position.z] as [
+            number,
+            number,
+            number
+          ],
+          rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z] as [
+            number,
+            number,
+            number
+          ],
+          scale: [obj.scale.x, obj.scale.y, obj.scale.z] as [
+            number,
+            number,
+            number
+          ],
+        };
+      });
+
+      // Only update if there are actual changes
+      if (JSON.stringify(convertedModels) !== JSON.stringify(models)) {
+        setModels(convertedModels);
+      }
+    }
+  };
+
+  const handleSelectionChange = (selectedIds: string[]) => {
+    // Update selection state when using advanced scene
+    if (selectedIds.length > 0) {
+      setSelectedModelId(selectedIds[0]);
+    } else {
+      setSelectedModelId(null);
+    }
+  };
+
   return (
     <main className="flex flex-col h-screen">
       <div className="flex-grow flex">
@@ -201,20 +323,34 @@ export default function Home() {
             onDuplicate={handleDuplicate}
             onCenter={handleCenter}
             onLayFlat={handleLayFlat}
+            useAdvancedScene={useAdvancedScene}
+            onToggleSceneMode={handleToggleSceneMode}
           />
 
           <div className="flex-1 bg-black">
-            <Scene3D
-              models={models}
-              onModelUpdate={setModels}
-              showSupports={showSupports}
-              printSettings={printSettings}
-              transformMode={transformMode}
-              selectedModelId={selectedModelId}
-              onSelectModel={handleSelectModel}
-              onCenter={handleCenter}
-              onLayFlat={handleLayFlat}
-            />
+            {!useAdvancedScene ? (
+              <Scene3D
+                models={models}
+                onModelUpdate={setModels}
+                showSupports={showSupports}
+                printSettings={printSettings}
+                transformMode={transformMode}
+                selectedModelId={selectedModelId}
+                onSelectModel={handleSelectModel}
+                onCenter={handleCenter}
+                onLayFlat={handleLayFlat}
+              />
+            ) : (
+              <ObjectManagementScene
+                initialBuildPlateSize={{
+                  width: printSettings.bedWidth,
+                  depth: printSettings.bedDepth,
+                  height: 200,
+                }}
+                onSceneChange={handleSceneChange}
+                onSelectionChange={handleSelectionChange}
+              />
+            )}
           </div>
         </div>
       </div>

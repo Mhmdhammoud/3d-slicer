@@ -8,7 +8,7 @@ import {
 } from '@/utils/modelUtils';
 import { generateGCode } from '@/utils/gcodeUtils';
 import { PrintSettings } from '@/types';
-import { Canvas } from '@react-three/fiber';
+import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Grid, Html } from '@react-three/drei';
 import * as THREE from 'three';
 
@@ -16,6 +16,68 @@ interface SlicePreviewProps {
   geometry: THREE.BufferGeometry | null;
   printSettings: PrintSettings;
   onClose: () => void;
+}
+
+// Helper component to fit camera to object
+function CameraFitter({ geometry }: { geometry: THREE.BufferGeometry | null }) {
+  const { camera, controls } = useThree();
+  const hasAdjusted = useRef(false);
+
+  useEffect(() => {
+    if (!geometry || hasAdjusted.current) return;
+
+    // Create a bounding box from the geometry
+    const box = new THREE.Box3().setFromBufferAttribute(
+      geometry.getAttribute('position') as THREE.BufferAttribute
+    );
+
+    // Get box dimensions
+    const size = new THREE.Vector3();
+    box.getSize(size);
+
+    // Get box center
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+
+    // Calculate a good distance to view the entire model
+    const maxDimension = Math.max(size.x, size.y, size.z);
+    const fitOffset = 1.5; // Extra space around the model
+
+    const fov =
+      camera instanceof THREE.PerspectiveCamera
+        ? camera.fov * (Math.PI / 180)
+        : 45;
+    const distance = (maxDimension / (2 * Math.tan(fov / 2))) * fitOffset;
+
+    // Set camera position to look at center
+    camera.position.set(
+      center.x + distance,
+      center.y + distance * 0.7,
+      center.z + distance
+    );
+
+    // Ensure we're looking at the center
+    if (controls) {
+      // Safely access controls properties using type assertion to unknown first
+      const orbitControls = controls as unknown;
+
+      // Now check if it has the expected properties
+      if (
+        orbitControls &&
+        typeof orbitControls === 'object' &&
+        'target' in orbitControls &&
+        'update' in orbitControls &&
+        typeof (orbitControls as any).update === 'function'
+      ) {
+        (orbitControls as any).target.set(center.x, center.y, center.z);
+        (orbitControls as any).update();
+      }
+    }
+
+    hasAdjusted.current = true;
+  }, [geometry, camera, controls]);
+
+  return null;
 }
 
 export default function SlicePreview({
@@ -387,7 +449,14 @@ export default function SlicePreview({
 
         <div className="flex flex-1 gap-4">
           <div className="flex-1 bg-black rounded overflow-hidden relative">
-            <Canvas camera={{ position: [0, 15, 15], fov: 50 }}>
+            <Canvas
+              camera={{
+                position: [5, 10, 10],
+                fov: 40,
+                near: 0.1,
+                far: 1000,
+              }}
+            >
               <ambientLight intensity={0.7} />
               <directionalLight position={[10, 10, 10]} intensity={1} />
               <directionalLight position={[-10, 10, -10]} intensity={0.5} />
@@ -444,39 +513,72 @@ export default function SlicePreview({
               )}
 
               <Grid
-                args={[20, 20]}
+                args={[
+                  Math.max(10, size.x * 1.5), // Width based on model size
+                  Math.max(10, size.z * 1.5), // Depth based on model size
+                ]}
                 position={[0, -0.01, 0]}
+                cellSize={1}
                 cellColor="#444444"
+                sectionSize={5}
                 sectionColor="#666666"
+                fadeDistance={20}
+                fadeStrength={1.5}
+                infiniteGrid={false}
               />
               <OrbitControls
                 enableDamping
                 dampingFactor={0.25}
                 screenSpacePanning
+                minDistance={2}
+                maxDistance={50}
+                maxPolarAngle={Math.PI / 2}
               />
+
+              {/* Auto-fit camera to model */}
+              <CameraFitter geometry={geometry} />
 
               {/* Layer height indicator */}
               <Html
                 position={[
-                  -10,
+                  Math.max(size.x * 0.75, 5), // Position based on model size
                   currentLayer * printSettings.layerHeight * 0.1,
                   0,
                 ]}
+                center
+                distanceFactor={10}
+                style={{
+                  backgroundColor: 'rgba(0, 0, 0, 0.7)',
+                  padding: '8px 12px',
+                  borderRadius: '4px',
+                  color: 'white',
+                  fontWeight: 'bold',
+                  whiteSpace: 'nowrap',
+                  pointerEvents: 'none',
+                }}
               >
-                <div className="bg-black bg-opacity-50 text-white px-2 py-1 rounded text-sm">
-                  Layer {currentLayer + 1} / {totalLayers}
-                  <br />
-                  Height:{' '}
-                  {(currentLayer * printSettings.layerHeight).toFixed(2)}mm
+                <div>
+                  <div style={{ fontSize: '14px', marginBottom: '4px' }}>
+                    Layer:{' '}
+                    <span style={{ color: '#3b82f6' }}>{currentLayer + 1}</span>{' '}
+                    / {totalLayers}
+                  </div>
+                  <div style={{ fontSize: '14px' }}>
+                    Height:{' '}
+                    <span style={{ color: '#3b82f6' }}>
+                      {(currentLayer * printSettings.layerHeight).toFixed(2)}
+                    </span>{' '}
+                    mm
+                  </div>
                 </div>
               </Html>
             </Canvas>
 
             {/* Layer controls overlay */}
-            <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 flex items-center gap-2 bg-black bg-opacity-60 p-2 rounded">
+            <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 flex items-center gap-2 bg-black bg-opacity-75 p-3 rounded-lg shadow-md">
               <button
                 onClick={resetToFirstLayer}
-                className="bg-gray-700 hover:bg-gray-600 rounded p-1"
+                className="bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors"
                 title="First Layer"
               >
                 <svg
@@ -486,7 +588,6 @@ export default function SlicePreview({
                   fill="currentColor"
                 >
                   <path
-                    fillRule="evenodd"
                     d="M10 18a8 8 0 100-16 8 8 0 000 16zm.707-10.293a1 1 0 00-1.414-1.414l-3 3a1 1 0 000 1.414l3 3a1 1 0 001.414-1.414L9.414 11H13a1 1 0 100-2H9.414l1.293-1.293z"
                     clipRule="evenodd"
                   />
@@ -494,7 +595,7 @@ export default function SlicePreview({
               </button>
               <button
                 onClick={decrementLayer}
-                className="bg-gray-700 hover:bg-gray-600 rounded p-1"
+                className="bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors"
                 title="Previous Layer"
               >
                 <svg
@@ -504,7 +605,6 @@ export default function SlicePreview({
                   fill="currentColor"
                 >
                   <path
-                    fillRule="evenodd"
                     d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z"
                     clipRule="evenodd"
                   />
@@ -512,18 +612,19 @@ export default function SlicePreview({
               </button>
               <button
                 onClick={togglePlay}
-                className="bg-gray-700 hover:bg-gray-600 rounded p-1"
+                className={`bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors ${
+                  isPlaying ? 'text-blue-400' : 'text-white'
+                }`}
                 title={isPlaying ? 'Pause' : 'Play'}
               >
                 {isPlaying ? (
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    className="h-5 w-5 text-white"
+                    className="h-5 w-5"
                     viewBox="0 0 20 20"
                     fill="currentColor"
                   >
                     <path
-                      fillRule="evenodd"
                       d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM7 8a1 1 0 012 0v4a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z"
                       clipRule="evenodd"
                     />
@@ -531,12 +632,11 @@ export default function SlicePreview({
                 ) : (
                   <svg
                     xmlns="http://www.w3.org/2000/svg"
-                    className="h-5 w-5 text-white"
+                    className="h-5 w-5"
                     viewBox="0 0 20 20"
                     fill="currentColor"
                   >
                     <path
-                      fillRule="evenodd"
                       d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z"
                       clipRule="evenodd"
                     />
@@ -545,7 +645,7 @@ export default function SlicePreview({
               </button>
               <button
                 onClick={incrementLayer}
-                className="bg-gray-700 hover:bg-gray-600 rounded p-1"
+                className="bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors"
                 title="Next Layer"
               >
                 <svg
@@ -555,7 +655,6 @@ export default function SlicePreview({
                   fill="currentColor"
                 >
                   <path
-                    fillRule="evenodd"
                     d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z"
                     clipRule="evenodd"
                   />
@@ -563,7 +662,7 @@ export default function SlicePreview({
               </button>
               <button
                 onClick={goToLastLayer}
-                className="bg-gray-700 hover:bg-gray-600 rounded p-1"
+                className="bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors"
                 title="Last Layer"
               >
                 <svg
@@ -573,23 +672,28 @@ export default function SlicePreview({
                   fill="currentColor"
                 >
                   <path
-                    fillRule="evenodd"
                     d="M10 18a8 8 0 100-16 8 8 0 000 16zm-.707-10.293a1 1 0 00-1.414 1.414L9.414 11H6a1 1 0 100 2h3.414l-1.293 1.293a1 1 0 001.414 1.414l3-3a1 1 0 000-1.414l-3-3z"
                     clipRule="evenodd"
                   />
                 </svg>
               </button>
-              <input
-                type="range"
-                min={0}
-                max={totalLayers - 1}
-                value={currentLayer}
-                onChange={(e) => setCurrentLayer(parseInt(e.target.value))}
-                className="w-32 mx-2"
-              />
-              <span className="text-white text-sm">
-                {currentLayer + 1} / {totalLayers}
-              </span>
+              <div className="w-64 mx-4 flex flex-col">
+                <input
+                  type="range"
+                  min={0}
+                  max={totalLayers - 1}
+                  value={currentLayer}
+                  onChange={(e) => setCurrentLayer(parseInt(e.target.value))}
+                  className="w-full"
+                />
+                <div className="flex justify-between text-white text-xs mt-1">
+                  <span>Layer 1</span>
+                  <span className="font-medium text-blue-400">
+                    {currentLayer + 1} / {totalLayers}
+                  </span>
+                  <span>Layer {totalLayers}</span>
+                </div>
+              </div>
             </div>
           </div>
 
