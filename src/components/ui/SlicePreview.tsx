@@ -355,13 +355,12 @@ export default function SlicePreview({
     volume * ((printSettings.infillDensity / 100) * 0.7 + 0.3); // Volume considering infill
   const filamentWeight = (filamentVolume * filamentDensity).toFixed(2); // Weight in grams
   const filamentUsage = filamentVolume.toFixed(2); // Cubic cm
-  console.log(slices);
 
   return (
     <div className="fixed inset-0 bg-black bg-opacity-80 flex items-center justify-center z-50">
       <div className="bg-gray-800 p-6 rounded-lg w-4/5 h-4/5 flex flex-col">
         <div className="flex justify-between items-center mb-4">
-          <h2 className="text-xl text-white font-bold">Slice Preview</h2>
+          <h2 className="text-xl text-white font-bold">Resin Slice Preview</h2>
           <button onClick={onClose} className="text-white hover:text-gray-300">
             Close
           </button>

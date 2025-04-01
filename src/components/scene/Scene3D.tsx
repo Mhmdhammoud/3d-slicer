@@ -84,6 +84,8 @@ export default function Scene3D({
             showSupports={showSupports}
             printSettings={printSettings}
             transformMode={transformMode}
+            onCenterModel={() => onCenter(model.id)}
+            onLayFlat={() => onLayFlat(model.id)}
           />
         ))}
 

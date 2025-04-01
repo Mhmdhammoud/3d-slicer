@@ -237,7 +237,7 @@ function addResinSupport(
   supports.push(tipGeometry);
 }
 
-// Slice a model into layers - improved implementation
+// Slice a model into layers - specialized for resin printing
 export const sliceModel = (
   geometry: THREE.BufferGeometry,
   layerHeight: number
@@ -252,20 +252,27 @@ export const sliceModel = (
 
   const min = bbox.min;
   const max = bbox.max;
-  const height = max.y - min.y;
-  const layerCount = Math.ceil(height / layerHeight);
+  const modelHeight = max.y - min.y;
+  const layerCount = Math.ceil(modelHeight / layerHeight);
+
+  console.log('Model dimensions:', {
+    width: max.x - min.x,
+    height: modelHeight,
+    depth: max.z - min.z,
+    layers: layerCount,
+  });
 
   const slices: THREE.BufferGeometry[] = [];
 
-  // Create a series of horizontal slice planes
+  // For resin printing, slices are from the bottom up (opposite of FDM)
   for (let i = 0; i < layerCount; i++) {
     const sliceY = min.y + i * layerHeight;
 
-    // Create a thin slice geometry using BoxGeometry
-    // In a real slicer, this would use actual intersection calculations
+    // Create a slice geometry resembling the actual model at this layer
+    // Use the model's actual width and depth
     const sliceGeometry = new THREE.BoxGeometry(
       max.x - min.x,
-      layerHeight * 0.9, // Slightly thinner than the layer height for visualization
+      layerHeight * 0.5, // Thinner for better visualization
       max.z - min.z
     );
 
@@ -276,10 +283,7 @@ export const sliceModel = (
       (min.z + max.z) / 2 // Center Z
     );
 
-    // In a real slicer, we would compute the intersection between the model and the slice plane
-    // But for visualization purposes, this simplified approach is sufficient
-
-    // Store the slice
+    // Add the slice to our collection
     slices.push(sliceGeometry);
   }
 

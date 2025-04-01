@@ -21,6 +21,8 @@ interface ModelObjectProps {
   showSupports: boolean;
   printSettings?: PrintSettings;
   transformMode?: 'translate' | 'rotate' | 'scale';
+  onCenterModel?: () => void;
+  onLayFlat?: () => void;
 }
 
 export default function ModelObject({
@@ -33,9 +35,10 @@ export default function ModelObject({
   showSupports,
   printSettings = defaultPrintSettings,
   transformMode = 'translate',
+  onCenterModel,
+  onLayFlat,
 }: ModelObjectProps) {
   const meshRef = useRef<Mesh>(null);
-  // Use a proper any type for transform controls to avoid type errors
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const transformRef = useRef<any>(null);
   const [supportGeometries, setSupportGeometries] = useState<BufferGeometry[]>(
@@ -44,6 +47,44 @@ export default function ModelObject({
   const [geometry, setGeometry] = useState<BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState(0);
+
+  // Center the model on the platform - used internally and can be triggered externally
+  const centerModel = () => {
+    if (meshRef.current && geometry) {
+      // Get the current bounding box
+      const bbox = new THREE.Box3().setFromObject(meshRef.current);
+      const center = new THREE.Vector3();
+      bbox.getCenter(center);
+
+      // Calculate the offset needed to center the model
+      const newPosition: [number, number, number] = [
+        -center.x,
+        -bbox.min.y, // Make sure bottom of model touches the bed
+        -center.z,
+      ];
+
+      onMove(newPosition);
+
+      // Notify parent component if callback provided
+      if (onCenterModel) {
+        onCenterModel();
+      }
+    }
+  };
+
+  // Lay the model flat on the platform - used internally and can be triggered externally
+  const layFlat = () => {
+    if (meshRef.current) {
+      // Reset rotation to lay flat on the platform
+      const newRotation: [number, number, number] = [0, 0, 0];
+      onRotate(newRotation);
+
+      // Notify parent component if callback provided
+      if (onLayFlat) {
+        onLayFlat();
+      }
+    }
+  };
 
   // Load the model geometry
   useEffect(() => {
@@ -131,107 +172,6 @@ export default function ModelObject({
     }
   }, [transformMode]);
 
-  // Optimize supports generation by memoizing
-  useEffect(() => {
-    let isMounted = true;
-
-    const generateSupportGeometries = async () => {
-      if (geometry) {
-        if (showSupports) {
-          // Use a timeout to avoid blocking the main thread
-          setTimeout(() => {
-            if (isMounted) {
-              console.log('Generating supports, showSupports:', showSupports);
-              console.log(
-                'Support settings:',
-                `Diameter: ${printSettings.supportDiameter}mm,`,
-                `Tip: ${printSettings.supportTipDiameter}mm,`,
-                `Contact depth: ${printSettings.supportContactDepth}mm,`,
-                `Overhang angle: ${printSettings.overhangAngle}°`
-              );
-
-              const supports = generateSupports(
-                geometry,
-                printSettings.supportDiameter,
-                printSettings.supportTipDiameter,
-                printSettings.supportContactDepth,
-                printSettings.overhangAngle
-              );
-
-              setSupportGeometries(supports);
-            }
-          }, 0);
-        } else {
-          // Clear supports when showSupports is false
-          console.log('Clearing supports, showSupports:', showSupports);
-          setSupportGeometries([]);
-        }
-      } else {
-        setSupportGeometries([]);
-      }
-    };
-
-    generateSupportGeometries();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [
-    geometry,
-    showSupports,
-    printSettings.supportDiameter,
-    printSettings.supportTipDiameter,
-    printSettings.supportContactDepth,
-    printSettings.overhangAngle,
-  ]);
-
-  const handleTransformChange = () => {
-    if (meshRef.current) {
-      const position = meshRef.current.position.toArray() as [
-        number,
-        number,
-        number
-      ];
-      const rotation = new Euler()
-        .setFromQuaternion(meshRef.current.quaternion)
-        .toArray() as [number, number, number];
-      const scale = meshRef.current.scale.toArray() as [number, number, number];
-
-      onMove(position);
-      onRotate(rotation);
-      onScale(scale);
-    }
-  };
-
-  // Center the model on the platform
-  const centerModel = () => {
-    if (meshRef.current && geometry) {
-      // Get the current bounding box
-      const bbox = new THREE.Box3().setFromObject(meshRef.current);
-      const center = new THREE.Vector3();
-      bbox.getCenter(center);
-
-      // Calculate the offset needed to center the model
-      const newPosition: [number, number, number] = [
-        -center.x,
-        -bbox.min.y, // Make sure bottom of model touches the bed
-        -center.z,
-      ];
-
-      onMove(newPosition);
-    }
-  };
-
-  // Lay the model flat on the platform
-  const layFlat = () => {
-    if (meshRef.current) {
-      // Reset rotation to lay flat on the platform
-      const newRotation: [number, number, number] = [0, 0, 0];
-      onRotate(newRotation);
-    }
-  };
-
-  // Add this function inside the ModelObject component, just below the state variables
   // This adds keyboard shortcuts for transform operations for users who have trouble with trackpad
   useEffect(() => {
     if (isSelected) {
@@ -331,6 +271,78 @@ export default function ModelObject({
     }
   }, [isSelected, transformMode]);
 
+  // Optimize supports generation by memoizing
+  useEffect(() => {
+    let isMounted = true;
+
+    const generateSupportGeometries = async () => {
+      if (geometry) {
+        if (showSupports) {
+          // Use a timeout to avoid blocking the main thread
+          setTimeout(() => {
+            if (isMounted) {
+              console.log('Generating supports, showSupports:', showSupports);
+              console.log(
+                'Support settings:',
+                `Diameter: ${printSettings.supportDiameter}mm,`,
+                `Tip: ${printSettings.supportTipDiameter}mm,`,
+                `Contact depth: ${printSettings.supportContactDepth}mm,`,
+                `Overhang angle: ${printSettings.overhangAngle}°`
+              );
+
+              const supports = generateSupports(
+                geometry,
+                printSettings.supportDiameter,
+                printSettings.supportTipDiameter,
+                printSettings.supportContactDepth,
+                printSettings.overhangAngle
+              );
+
+              setSupportGeometries(supports);
+            }
+          }, 0);
+        } else {
+          // Clear supports when showSupports is false
+          console.log('Clearing supports, showSupports:', showSupports);
+          setSupportGeometries([]);
+        }
+      } else {
+        setSupportGeometries([]);
+      }
+    };
+
+    generateSupportGeometries();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [
+    geometry,
+    showSupports,
+    printSettings.supportDiameter,
+    printSettings.supportTipDiameter,
+    printSettings.supportContactDepth,
+    printSettings.overhangAngle,
+  ]);
+
+  const handleTransformChange = () => {
+    if (meshRef.current) {
+      const position = meshRef.current.position.toArray() as [
+        number,
+        number,
+        number
+      ];
+      const rotation = new Euler()
+        .setFromQuaternion(meshRef.current.quaternion)
+        .toArray() as [number, number, number];
+      const scale = meshRef.current.scale.toArray() as [number, number, number];
+
+      onMove(position);
+      onRotate(rotation);
+      onScale(scale);
+    }
+  };
+
   if (isLoading) {
     return (
       <group position={new Vector3(...model.position)}>
@@ -389,20 +401,22 @@ export default function ModelObject({
       </group>
 
       {isSelected && (
-        <TransformControls
-          ref={transformRef}
-          mode={transformMode}
-          onMouseUp={handleTransformChange}
-          onObjectChange={handleTransformChange}
-          size={0.7}
-          showX
-          showY
-          showZ
-          // Make the controls more sensitive and trackpad-friendly
-          translationSnap={0.1}
-          rotationSnap={Math.PI / 36} // 5 degrees
-          scaleSnap={0.05}
-        />
+        <>
+          <TransformControls
+            ref={transformRef}
+            mode={transformMode}
+            onMouseUp={handleTransformChange}
+            onObjectChange={handleTransformChange}
+            size={0.7}
+            showX
+            showY
+            showZ
+            // Make the controls more sensitive and trackpad-friendly
+            translationSnap={0.1}
+            rotationSnap={Math.PI / 36} // 5 degrees
+            scaleSnap={0.05}
+          />
+        </>
       )}
     </>
   );
