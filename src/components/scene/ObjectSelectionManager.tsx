@@ -28,7 +28,7 @@ interface ObjectSelectionManagerProps {
 export default function ObjectSelectionManager({
   registry,
   transformMode,
-  enableMultiSelect = false,
+  enableMultiSelect = true,
   onSelectionChange,
   snapToGrid = false,
   snapValue = 1,
@@ -46,6 +46,36 @@ export default function ObjectSelectionManager({
   const [renderedObjects, setRenderedObjects] = useState<{
     [id: string]: THREE.Object3D;
   }>({});
+
+  // Store the enableMultiSelect value in a ref for handlers
+  const multiSelectEnabled = useRef(enableMultiSelect);
+
+  // Track keyboard state for Control key only
+  useEffect(() => {
+    multiSelectEnabled.current = enableMultiSelect;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Use only Control key (not Meta/Command key)
+      if (e.ctrlKey) {
+        document.body.classList.add('multi-select-active');
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      // Use only Control key (not Meta/Command key)
+      if (!e.ctrlKey) {
+        document.body.classList.remove('multi-select-active');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [enableMultiSelect]);
 
   // Initialization effect
   useEffect(() => {
@@ -246,13 +276,21 @@ export function withSelectable(
       .getSelectedObjects()
       .some((obj) => obj.id === sceneObjectId);
 
-    // Handle click on this object
-    const handleClick = (event: THREE.Event) => {
-      event.stopPropagation();
+    // Handle click on this object with multi-selection
+    const handleClick = (event: any) => {
+      // Prevent propagation
+      if (event.stopPropagation) {
+        event.stopPropagation();
+      }
 
       // Handle selection in the registry
       if (sceneObjectId) {
-        registry.selectObject(sceneObjectId, event.shiftKey);
+        // Use only Ctrl key for multi-select (not Command/Meta key)
+        const multiSelect =
+          document.body.classList.contains('multi-select-active') ||
+          (event.ctrlKey !== undefined ? event.ctrlKey : false);
+
+        registry.selectObject(sceneObjectId, multiSelect);
       }
 
       // Call the original onSelect if provided
@@ -279,6 +317,31 @@ export function withSelectable(
           </mesh>
         )}
       </Component>
+    );
+  };
+}
+
+// Helper function to create a configured selectable HOC with the current registry
+export function createSelectableComponent(registry: SceneRegistry) {
+  // Create a selection manager with the registry
+  const selectionManager = {
+    registerObject: (id: string, object: THREE.Object3D) => {
+      // Implementation would connect to your actual selection manager
+      console.log(`Registered object: ${id}`);
+    },
+    unregisterObject: (id: string) => {
+      // Implementation would connect to your actual selection manager
+      console.log(`Unregistered object: ${id}`);
+    },
+  };
+
+  // Return a function that wraps components with selection behavior
+  return function makeSelectable(Component: React.ComponentType<any>) {
+    return withSelectable(
+      Component,
+      registry,
+      selectionManager.registerObject,
+      selectionManager.unregisterObject
     );
   };
 }

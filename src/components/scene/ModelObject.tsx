@@ -20,6 +20,7 @@ interface ModelObjectProps {
   onCenterModel?: () => void;
   onLayFlat?: () => void;
   isSupportMode?: boolean;
+  isSelectionMode?: boolean;
   onDeleteSupport?: (modelId: string, supportId: string) => void;
 }
 
@@ -36,6 +37,7 @@ export default function ModelObject({
   onCenterModel,
   onLayFlat,
   isSupportMode = false,
+  isSelectionMode = false,
   onDeleteSupport,
 }: ModelObjectProps) {
   const meshRef = useRef<Mesh>(null);
@@ -421,11 +423,26 @@ export default function ModelObject({
           receiveShadow
         >
           <meshStandardMaterial
-            color={isSelected ? '#88ccff' : '#ffffff'}
+            color={
+              isSelected
+                ? isSelectionMode
+                  ? '#4ade80'
+                  : '#88ccff' // Green for selection mode, blue for regular
+                : '#ffffff'
+            }
             roughness={0.4}
             metalness={0.2}
             transparent={isSupportMode}
             opacity={isSupportMode ? 0.7 : 1}
+            // Add outline effect for selected models
+            emissive={
+              isSelected
+                ? isSelectionMode
+                  ? '#10b981'
+                  : '#003366' // Green glow in selection mode
+                : '#000000'
+            }
+            emissiveIntensity={isSelected ? 0.2 : 0}
           />
         </mesh>
 

@@ -1,0 +1,55 @@
+/* Multi-select mode styles */
+body.multi-select-active {
+  cursor: crosshair !important; /* Change cursor to indicate multi-select mode */
+}
+
+body.multi-select-active .multi-select-indicator {
+  background-color: #3b82f6 !important; /* Blue indicator when active */
+}
+
+/* Selection mode styles */
+body.selection-mode {
+  cursor: pointer !important; /* Change cursor to indicate selection mode */
+}
+
+body.selection-mode .multi-select-indicator {
+  background-color: #10b981 !important; /* Green indicator when in selection mode */
+}
+
+/* Outline for selected objects */
+.selected-object {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+}
+
+/* Selection mode selected objects */
+body.selection-mode .selected-object {
+  outline: 2px solid #10b981;
+  outline-offset: 2px;
+}
+
+/* Key styling */
+kbd {
+  font-family: monospace;
+  font-size: 0.9rem;
+  border-radius: 3px;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.2);
+  padding: 2px 5px;
+  margin: 0 3px;
+  background: #4b5563;
+}
+
+/* Support for drag selection area */
+.selection-box {
+  position: absolute;
+  border: 1px dashed #3b82f6;
+  background-color: rgba(59, 130, 246, 0.1);
+  pointer-events: none;
+  z-index: 1000;
+}
+
+/* Selection mode selection box */
+body.selection-mode .selection-box {
+  border: 1px dashed #10b981;
+  background-color: rgba(16, 185, 129, 0.1);
+}

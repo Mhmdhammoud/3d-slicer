@@ -38,6 +38,7 @@ export default function Scene3D({
   const cameraRef = useRef<THREE.PerspectiveCamera>(null);
   const { isConnected, deviceName } = useSpaceMouse(cameraRef);
   const [isSupportMode, setIsSupportMode] = useState(false);
+  const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [supportStyle, setSupportStyle] = useState<SupportStyle>(
     printSettings.supportStyle || 'conical'
   );
@@ -50,6 +51,30 @@ export default function Scene3D({
   const [localPrintSettings, setLocalPrintSettings] =
     useState<PrintSettings>(printSettings);
   const [notification, setNotification] = useState<string | null>(null);
+
+  // Monitor Control key for multi-select
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey) {
+        // Use Control key only for multi-select, even on Mac
+        document.body.classList.add('multi-select-active');
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (!e.ctrlKey) {
+        document.body.classList.remove('multi-select-active');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, []);
 
   // Sync local print settings with parent props
   useEffect(() => {
@@ -101,6 +126,16 @@ export default function Scene3D({
       return;
     }
 
+    // In selection mode, use multi-select behavior automatically
+    if (isSelectionMode) {
+      // Only call onSelectModel, which will update selectedModelId
+      // but also preserve previous selections if Ctrl is pressed
+      onSelectModel(id);
+      setNotification(`Selected: ${id}`);
+      return;
+    }
+
+    // Normal selection behavior
     onSelectModel(id);
   };
 
@@ -273,6 +308,25 @@ export default function Scene3D({
     onModelUpdate(updatedModels);
   };
 
+  // Toggle selection mode on/off
+  const toggleSelectionMode = () => {
+    // Exit support mode if we're entering selection mode
+    if (!isSelectionMode && isSupportMode) {
+      setIsSupportMode(false);
+    }
+
+    setIsSelectionMode(!isSelectionMode);
+
+    // Add or remove selection mode class to body
+    if (!isSelectionMode) {
+      document.body.classList.add('selection-mode');
+      setNotification('Selection mode enabled - Click to select objects');
+    } else {
+      document.body.classList.remove('selection-mode');
+      setNotification('Selection mode disabled');
+    }
+  };
+
   return (
     <div className="w-full h-full relative">
       {isConnected && (
@@ -296,7 +350,7 @@ export default function Scene3D({
       />
 
       {/* Support Mode Toggle Button */}
-      <div className="absolute top-2 left-2 z-10">
+      <div className="absolute top-2 left-2 z-10 flex gap-2">
         <button
           onClick={toggleSupportMode}
           className={`px-3 py-2 rounded-lg text-sm ${
@@ -307,6 +361,18 @@ export default function Scene3D({
         >
           {isSupportMode ? 'Exit Support Mode' : 'Add Supports'}
         </button>
+
+        {/* Selection Mode Toggle Button */}
+        <button
+          onClick={toggleSelectionMode}
+          className={`px-3 py-2 rounded-lg text-sm ${
+            isSelectionMode
+              ? 'bg-green-600 text-white'
+              : 'bg-gray-700 text-white hover:bg-gray-600'
+          }`}
+        >
+          {isSelectionMode ? 'Exit Selection Mode' : 'Selection Mode'}
+        </button>
       </div>
 
       {/* Notification */}
@@ -315,6 +381,39 @@ export default function Scene3D({
           {notification}
         </div>
       )}
+
+      {/* Multiple selection indicator */}
+      <div className="absolute bottom-4 left-4 bg-gray-700 text-white px-4 py-2 rounded-lg z-10 opacity-80">
+        <div className="flex items-center gap-2">
+          <span>
+            {isSelectionMode ? (
+              <>
+                <span className="font-bold text-green-400">
+                  Selection Mode Active
+                </span>
+                <span className="text-xs ml-2 text-gray-300">
+                  Click to select objects
+                </span>
+              </>
+            ) : (
+              <>
+                Hold <kbd className="px-2 py-1 bg-gray-600 rounded">Ctrl</kbd>{' '}
+                for multi-select
+              </>
+            )}
+          </span>
+          <div
+            className="h-2 w-2 rounded-full bg-blue-500 multi-select-indicator"
+            style={{
+              backgroundColor:
+                isSelectionMode ||
+                document.body.classList.contains('multi-select-active')
+                  ? '#3b82f6'
+                  : '#4b5563',
+            }}
+          ></div>
+        </div>
+      </div>
 
       <Canvas shadows onContextMenu={handleCanvasRightClick}>
         <ambientLight intensity={0.5} />
@@ -348,6 +447,7 @@ export default function Scene3D({
             onCenterModel={() => onCenter(model.id)}
             onLayFlat={() => onLayFlat(model.id)}
             isSupportMode={isSupportMode}
+            isSelectionMode={isSelectionMode}
             onDeleteSupport={handleDeleteSupport}
           />
         ))}
@@ -366,6 +466,9 @@ export default function Scene3D({
           enableRotate={true}
           minDistance={1}
           maxDistance={100}
+          dampingFactor={0.05}
+          enableDamping
+          screenSpacePanning
         />
       </Canvas>
     </div>

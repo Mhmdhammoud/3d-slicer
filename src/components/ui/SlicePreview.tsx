@@ -449,7 +449,11 @@ export default function SlicePreview({
                 cellColor="#444444"
                 sectionColor="#666666"
               />
-              <OrbitControls enableDamping dampingFactor={0.25} />
+              <OrbitControls
+                enableDamping
+                dampingFactor={0.25}
+                screenSpacePanning
+              />
 
               {/* Layer height indicator */}
               <Html
