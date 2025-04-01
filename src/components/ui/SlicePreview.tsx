@@ -11,6 +11,13 @@ import { PrintSettings } from '@/types';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Grid, Html } from '@react-three/drei';
 import * as THREE from 'three';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogClose,
+} from '@/components/ui/dialog';
 
 interface SlicePreviewProps {
   geometry: THREE.BufferGeometry | null;
@@ -58,19 +65,17 @@ function CameraFitter({ geometry }: { geometry: THREE.BufferGeometry | null }) {
 
     // Ensure we're looking at the center
     if (controls) {
-      // Safely access controls properties using type assertion to unknown first
-      const orbitControls = controls as unknown;
+      // Type assertion with more specific type
+      type OrbitControlsType = {
+        target: THREE.Vector3;
+        update: () => void;
+      };
 
-      // Now check if it has the expected properties
-      if (
-        orbitControls &&
-        typeof orbitControls === 'object' &&
-        'target' in orbitControls &&
-        'update' in orbitControls &&
-        typeof (orbitControls as any).update === 'function'
-      ) {
-        (orbitControls as any).target.set(center.x, center.y, center.z);
-        (orbitControls as any).update();
+      // Check if controls has the expected structure
+      const orbitControls = controls as unknown as OrbitControlsType;
+      if (orbitControls.target && typeof orbitControls.update === 'function') {
+        orbitControls.target.set(center.x, center.y, center.z);
+        orbitControls.update();
       }
     }
 
@@ -419,15 +424,11 @@ export default function SlicePreview({
   const filamentUsage = filamentVolume.toFixed(2); // Cubic cm
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-80 flex items-center justify-center z-50">
-      <div className="bg-gray-800 p-6 rounded-lg w-4/5 h-4/5 flex flex-col">
-        <div className="flex justify-between items-center mb-4">
-          <h2 className="text-xl text-white font-bold">Resin Slice Preview</h2>
-          <button onClick={onClose} className="text-white hover:text-gray-300">
-            Close
-          </button>
-        </div>
-
+    <Dialog open={!!geometry} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        className="bg-gray-800 p-0 flex flex-col overflow-hidden border-gray-700"
+        onInteractOutside={(e) => e.preventDefault()} // Prevent closing when clicking outside
+      >
         {isProcessing && (
           <div className="absolute inset-0 bg-black bg-opacity-70 flex flex-col items-center justify-center z-10">
             <div className="bg-gray-800 p-6 rounded-lg w-96 text-center">
@@ -447,7 +448,17 @@ export default function SlicePreview({
           </div>
         )}
 
-        <div className="flex flex-1 gap-4">
+        <DialogHeader className="flex flex-row justify-between items-center p-4 border-b border-gray-700">
+          <DialogTitle className="text-xl text-white font-bold">
+            Resin Slice Preview
+          </DialogTitle>
+          <DialogClose
+            className="opacity-70 transition-opacity hover:opacity-100 text-white"
+            onClick={onClose}
+          />
+        </DialogHeader>
+
+        <div className="flex flex-1 gap-4 p-4 overflow-hidden">
           <div className="flex-1 bg-black rounded overflow-hidden relative">
             <Canvas
               camera={{
@@ -755,111 +766,52 @@ export default function SlicePreview({
                     className="mr-2"
                   />
                   <label htmlFor="showPaths">
-                    Show Print Path <span className="text-yellow-400">━━</span>
+                    Show Toolpath <span className="text-amber-400">━━</span>
                   </label>
-                </div>
-
-                <div className="mt-3">
-                  <label className="block mb-1">Infill Pattern</label>
-                  <select
-                    className="w-full p-2 bg-gray-900 rounded"
-                    value={infillPattern}
-                    onChange={handleInfillPatternChange}
-                  >
-                    <option value="grid">Grid</option>
-                    <option value="triangular">Triangular</option>
-                    <option value="honeycomb">Honeycomb</option>
-                    <option value="concentric">Concentric</option>
-                  </select>
                 </div>
               </div>
 
-              <div>
-                <h4 className="font-medium mb-1">Model Information</h4>
-                <div className="bg-gray-800 p-3 rounded mb-3">
-                  <div className="flex justify-between mb-1">
-                    <span>Dimensions:</span>
-                    <span>
-                      {size.x.toFixed(2)} x {size.y.toFixed(2)} x{' '}
-                      {size.z.toFixed(2)} cm
-                    </span>
-                  </div>
-                  <div className="flex justify-between mb-1">
-                    <span>Volume:</span>
-                    <span>{volume.toFixed(2)} cm³</span>
-                  </div>
-                  <div className="flex justify-between mb-1">
-                    <span>Vertices:</span>
-                    <span>
-                      {geometry
-                        .getAttribute('position')
-                        ?.count.toLocaleString() || 0}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Memory:</span>
-                    <span>
-                      {(
-                        (geometry.getAttribute('position')?.array.byteLength ||
-                          0) /
-                        1024 /
-                        1024
-                      ).toFixed(2)}{' '}
-                      MB
-                    </span>
-                  </div>
-                </div>
-
-                <h4 className="font-medium mb-1">Print Statistics</h4>
-                <div className="bg-gray-800 p-3 rounded">
-                  <div className="flex justify-between mb-2">
-                    <span>Estimated Time:</span>
-                    <span>
-                      {Math.floor(printTimeTotal / 60)}h {printTimeTotal % 60}m
-                    </span>
-                  </div>
-                  <div className="flex justify-between mb-2">
-                    <span>Filament Volume:</span>
-                    <span>{filamentUsage} cm³</span>
-                  </div>
-                  <div className="flex justify-between mb-2">
-                    <span>Filament Weight:</span>
-                    <span>{filamentWeight} g</span>
-                  </div>
-                  <div className="flex justify-between mb-2">
-                    <span>Layer Count:</span>
-                    <span>{totalLayers}</span>
-                  </div>
-                  <div className="flex justify-between mb-2">
-                    <span>Layer Height:</span>
-                    <span>{printSettings.layerHeight} mm</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Infill Density:</span>
-                    <span>{printSettings.infillDensity}%</span>
-                  </div>
-                </div>
+              <div className="mt-4">
+                <label className="block mb-1">Infill Pattern</label>
+                <select
+                  value={infillPattern}
+                  onChange={handleInfillPatternChange}
+                  className="w-full p-2 bg-gray-800 border border-gray-600 rounded"
+                >
+                  <option value="grid">Grid</option>
+                  <option value="triangular">Triangular</option>
+                  <option value="honeycomb">Honeycomb</option>
+                  <option value="concentric">Concentric</option>
+                </select>
               </div>
             </div>
 
-            <div className="space-y-2 mt-4">
+            <div className="space-y-4 pt-4 border-t border-gray-600 mt-4">
+              <div>
+                <h4 className="font-medium mb-2">Estimated Print</h4>
+                <div className="grid grid-cols-2 gap-2 text-sm">
+                  <div>Time:</div>
+                  <div className="text-right text-blue-300">
+                    {Math.floor(printTimeTotal / 60)}h {printTimeTotal % 60}m
+                  </div>
+                  <div>Material:</div>
+                  <div className="text-right text-blue-300">
+                    {filamentWeight}g / {filamentUsage}cm³
+                  </div>
+                </div>
+              </div>
+
               <button
-                className="w-full bg-green-600 hover:bg-green-500 p-3 rounded font-semibold"
                 onClick={handleExportGCode}
                 disabled={isProcessing}
+                className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md font-medium disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Export G-Code
-              </button>
-              <button
-                className="w-full bg-blue-600 hover:bg-blue-500 p-3 rounded font-semibold"
-                disabled={isProcessing}
-              >
-                Save Settings
               </button>
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
