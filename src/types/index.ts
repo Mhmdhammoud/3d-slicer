@@ -5,6 +5,7 @@ export interface Model3D {
   position: [number, number, number];
   rotation: [number, number, number];
   scale: [number, number, number];
+  supports?: ManualSupport[];
 }
 
 export interface PrintSettings {
@@ -19,6 +20,19 @@ export interface PrintSettings {
   temperature: number;
   bedWidth: number;
   bedDepth: number;
+  infillPattern?: 'grid' | 'triangular' | 'honeycomb' | 'concentric';
+  supportStyle?: SupportStyle;
+}
+
+export type SupportStyle = 'standard' | 'conical' | 'tree' | 'skate';
+
+export interface ManualSupport {
+  id: string;
+  contactPoint: [number, number, number]; // Point where support contacts the model
+  basePoint: [number, number, number]; // Point where support contacts the build plate
+  diameter: number;
+  tipDiameter: number;
+  style: SupportStyle;
 }
 
 export interface SlicerState {

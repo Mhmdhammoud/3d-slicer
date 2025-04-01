@@ -9,6 +9,7 @@ import {
   generateSupports,
   loadSTL,
   defaultPrintSettings,
+  generateSupport,
 } from '@/utils/modelUtils';
 
 interface ModelObjectProps {
@@ -23,6 +24,7 @@ interface ModelObjectProps {
   transformMode?: 'translate' | 'rotate' | 'scale';
   onCenterModel?: () => void;
   onLayFlat?: () => void;
+  isSupportMode?: boolean;
 }
 
 export default function ModelObject({
@@ -37,6 +39,7 @@ export default function ModelObject({
   transformMode = 'translate',
   onCenterModel,
   onLayFlat,
+  isSupportMode = false,
 }: ModelObjectProps) {
   const meshRef = useRef<Mesh>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -44,6 +47,12 @@ export default function ModelObject({
   const [supportGeometries, setSupportGeometries] = useState<BufferGeometry[]>(
     []
   );
+  const [manualSupportGeometries, setManualSupportGeometries] = useState<
+    {
+      geometry: BufferGeometry;
+      supportId: string;
+    }[]
+  >([]);
   const [geometry, setGeometry] = useState<BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState(0);
@@ -121,11 +130,16 @@ export default function ModelObject({
 
   // Attach transform controls to the mesh when selected
   useEffect(() => {
-    if (isSelected && meshRef.current && transformRef.current) {
+    if (
+      isSelected &&
+      meshRef.current &&
+      transformRef.current &&
+      !isSupportMode
+    ) {
       // Use optional chaining to safely access attach method
       transformRef.current?.attach?.(meshRef.current);
     }
-  }, [isSelected]);
+  }, [isSelected, isSupportMode]);
 
   // Update the transform mode when it changes
   useEffect(() => {
@@ -136,7 +150,7 @@ export default function ModelObject({
 
   // This adds keyboard shortcuts for transform operations for users who have trouble with trackpad
   useEffect(() => {
-    if (isSelected) {
+    if (isSelected && !isSupportMode) {
       const handleKeyDown = (e: KeyboardEvent) => {
         if (!meshRef.current) return;
 
@@ -170,60 +184,84 @@ export default function ModelObject({
         }
 
         // Rotation adjustments
-        if (transformMode === 'rotate') {
+        else if (transformMode === 'rotate') {
           switch (e.key) {
-            case 'ArrowLeft': // Y-axis negative rotation
-              meshRef.current.rotation.y -= rotateAmount;
+            case 'ArrowLeft': // Rotate around Y-axis negative
+              meshRef.current.rotateY(-rotateAmount);
               break;
-            case 'ArrowRight': // Y-axis positive rotation
-              meshRef.current.rotation.y += rotateAmount;
+            case 'ArrowRight': // Rotate around Y-axis positive
+              meshRef.current.rotateY(rotateAmount);
               break;
-            case 'ArrowUp': // X-axis negative rotation
-              meshRef.current.rotation.x -= rotateAmount;
+            case 'ArrowUp': // Rotate around X-axis negative
+              meshRef.current.rotateX(-rotateAmount);
               break;
-            case 'ArrowDown': // X-axis positive rotation
-              meshRef.current.rotation.x += rotateAmount;
+            case 'ArrowDown': // Rotate around X-axis positive
+              meshRef.current.rotateX(rotateAmount);
               break;
-            case ',': // Z-axis negative rotation
-              meshRef.current.rotation.z -= rotateAmount;
+            case ',': // Rotate around Z-axis negative
+              meshRef.current.rotateZ(-rotateAmount);
               break;
-            case '.': // Z-axis positive rotation
-              meshRef.current.rotation.z += rotateAmount;
+            case '.': // Rotate around Z-axis positive
+              meshRef.current.rotateZ(rotateAmount);
               break;
           }
         }
 
         // Scale adjustments
-        if (transformMode === 'scale') {
-          const uniformScale = (amount: number) => {
-            meshRef.current!.scale.x += amount;
-            meshRef.current!.scale.y += amount;
-            meshRef.current!.scale.z += amount;
-          };
-
+        else if (transformMode === 'scale') {
           switch (e.key) {
-            case 'ArrowUp': // Scale up uniformly
-              uniformScale(scaleAmount);
+            case 'ArrowLeft': // Scale X-axis negative
+              meshRef.current.scale.x = Math.max(
+                0.1,
+                meshRef.current.scale.x - scaleAmount
+              );
               break;
-            case 'ArrowDown': // Scale down uniformly
-              uniformScale(-scaleAmount);
+            case 'ArrowRight': // Scale X-axis positive
+              meshRef.current.scale.x += scaleAmount;
+              break;
+            case 'ArrowUp': // Scale Y-axis positive
+              meshRef.current.scale.y += scaleAmount;
+              break;
+            case 'ArrowDown': // Scale Y-axis negative
+              meshRef.current.scale.y = Math.max(
+                0.1,
+                meshRef.current.scale.y - scaleAmount
+              );
+              break;
+            case ',': // Scale Z-axis negative
+              meshRef.current.scale.z = Math.max(
+                0.1,
+                meshRef.current.scale.z - scaleAmount
+              );
+              break;
+            case '.': // Scale Z-axis positive
+              meshRef.current.scale.z += scaleAmount;
+              break;
+            case '=':
+            case '+': // Uniform scale up
+              meshRef.current.scale.x += scaleAmount;
+              meshRef.current.scale.y += scaleAmount;
+              meshRef.current.scale.z += scaleAmount;
+              break;
+            case '-': // Uniform scale down
+              meshRef.current.scale.x = Math.max(
+                0.1,
+                meshRef.current.scale.x - scaleAmount
+              );
+              meshRef.current.scale.y = Math.max(
+                0.1,
+                meshRef.current.scale.y - scaleAmount
+              );
+              meshRef.current.scale.z = Math.max(
+                0.1,
+                meshRef.current.scale.z - scaleAmount
+              );
               break;
           }
         }
 
-        // Call the handler to update the state
-        if (
-          [
-            'ArrowLeft',
-            'ArrowRight',
-            'ArrowUp',
-            'ArrowDown',
-            ',',
-            '.',
-          ].includes(e.key)
-        ) {
-          handleTransformChange();
-        }
+        // Apply transforms after key interactions
+        handleTransformChange();
       };
 
       window.addEventListener('keydown', handleKeyDown);
@@ -231,52 +269,54 @@ export default function ModelObject({
         window.removeEventListener('keydown', handleKeyDown);
       };
     }
-  }, [isSelected, transformMode]);
+  }, [isSelected, transformMode, isSupportMode]);
 
-  // Optimize supports generation by memoizing and ensuring they follow the model
+  // Generate automatic support structures for overhangs
   useEffect(() => {
     let isMounted = true;
 
     const generateSupportGeometries = async () => {
-      if (geometry) {
-        if (showSupports) {
-          // Use a timeout to avoid blocking the main thread
-          setTimeout(() => {
-            if (isMounted) {
-              console.log('Generating supports, showSupports:', showSupports);
-              console.log(
-                'Support settings:',
-                `Diameter: ${printSettings.supportDiameter}mm,`,
-                `Tip: ${printSettings.supportTipDiameter}mm,`,
-                `Contact depth: ${printSettings.supportContactDepth}mm,`,
-                `Overhang angle: ${printSettings.overhangAngle}°`,
-                `Model position: (${model.position.join(', ')})`
-              );
+      if (
+        geometry &&
+        showSupports &&
+        !isSupportMode && // Don't generate automatic supports in manual support mode
+        printSettings
+      ) {
+        try {
+          // Generate supports based on the current model transforms
+          const transformedGeometry = geometry.clone();
 
-              // Create a copy of the geometry that will be transformed according to model position/rotation
-              // This ensures supports are generated in the correct world position
-              const clonedGeometry = geometry.clone();
+          // Apply the model's transforms to the geometry
+          transformedGeometry.scale(
+            model.scale[0],
+            model.scale[1],
+            model.scale[2]
+          );
 
-              // Apply the model's current transformation to the cloned geometry
-              // This ensures supports are generated based on the current orientation
-              // NOTE: We don't transform here because the support points are calculated
-              // in local space then added to the group which inherits the model's transforms
+          // Apply rotation (creating a matrix from Euler angles)
+          const rotationMatrix = new THREE.Matrix4().makeRotationFromEuler(
+            new THREE.Euler(
+              model.rotation[0],
+              model.rotation[1],
+              model.rotation[2]
+            )
+          );
+          transformedGeometry.applyMatrix4(rotationMatrix);
 
-              const supports = generateSupports(
-                clonedGeometry,
-                printSettings.supportDiameter,
-                printSettings.supportTipDiameter,
-                printSettings.supportContactDepth,
-                printSettings.overhangAngle
-              );
+          // Generate the supports
+          const supports = await generateSupports(
+            transformedGeometry,
+            printSettings.overhangAngle,
+            printSettings.supportDiameter,
+            printSettings.supportTipDiameter,
+            printSettings.supportContactDepth
+          );
 
-              setSupportGeometries(supports);
-            }
-          }, 0);
-        } else {
-          // Clear supports when showSupports is false
-          console.log('Clearing supports, showSupports:', showSupports);
-          setSupportGeometries([]);
+          if (isMounted) {
+            setSupportGeometries(supports);
+          }
+        } catch (error) {
+          console.error('Error generating supports:', error);
         }
       } else {
         setSupportGeometries([]);
@@ -298,7 +338,34 @@ export default function ModelObject({
     model.position, // Re-generate supports when position changes
     model.rotation, // Re-generate supports when rotation changes
     model.scale, // Re-generate supports when scale changes
+    isSupportMode, // Re-evaluate when support mode changes
   ]);
+
+  // Generate geometries for manual supports
+  useEffect(() => {
+    if (!model.supports || !showSupports || !Array.isArray(model.supports)) {
+      setManualSupportGeometries([]);
+      return;
+    }
+
+    // Create geometries for each manual support
+    const supportGeoms = model.supports.map((support) => {
+      const geometry = generateSupport(
+        support.contactPoint,
+        support.basePoint,
+        support.diameter,
+        support.tipDiameter,
+        support.style
+      );
+
+      return {
+        geometry,
+        supportId: support.id,
+      };
+    });
+
+    setManualSupportGeometries(supportGeoms);
+  }, [model.supports, showSupports]);
 
   const handleTransformChange = () => {
     if (meshRef.current) {
@@ -389,12 +456,20 @@ export default function ModelObject({
             color={isSelected ? '#88ccff' : '#ffffff'}
             roughness={0.4}
             metalness={0.2}
+            transparent={isSupportMode}
+            opacity={isSupportMode ? 0.7 : 1}
           />
         </mesh>
 
+        {/* Auto-generated supports */}
         {showSupports &&
+          !isSupportMode &&
           supportGeometries.map((supportGeometry, index) => (
-            <mesh key={index} geometry={supportGeometry} castShadow>
+            <mesh
+              key={`auto-support-${index}`}
+              geometry={supportGeometry}
+              castShadow
+            >
               <meshStandardMaterial
                 color="#aaaaaa"
                 roughness={0.7}
@@ -403,9 +478,26 @@ export default function ModelObject({
               />
             </mesh>
           ))}
+
+        {/* Manual supports */}
+        {showSupports &&
+          manualSupportGeometries.map((support) => (
+            <mesh
+              key={support.supportId}
+              geometry={support.geometry}
+              castShadow
+            >
+              <meshStandardMaterial
+                color="#55aacc"
+                roughness={0.7}
+                transparent
+                opacity={0.9}
+              />
+            </mesh>
+          ))}
       </group>
 
-      {isSelected && (
+      {isSelected && !isSupportMode && (
         <TransformControls
           ref={transformRef}
           mode={transformMode}

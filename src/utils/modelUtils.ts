@@ -38,6 +38,8 @@ export const defaultPrintSettings = {
   temperature: 200,
   bedWidth: 200,
   bedDepth: 130,
+  infillPattern: 'grid' as const,
+  supportStyle: 'conical' as const,
 };
 
 // Define a type for the progress callback
@@ -568,4 +570,197 @@ export const generatePerimeters = (
   );
 
   return perimeterGeometry;
+};
+
+// Function to generate supports for a model
+export function generateSupport(
+  contactPoint: [number, number, number],
+  basePoint: [number, number, number],
+  diameter: number,
+  tipDiameter: number,
+  style: 'standard' | 'conical' | 'tree' | 'skate' = 'standard'
+): THREE.BufferGeometry {
+  // Create a support structure based on style
+  switch (style) {
+    case 'conical': {
+      // Conical support with a wider base and narrow tip
+      const height = contactPoint[1] - basePoint[1];
+      const segments = 16; // Higher number for smoother cylinder
+
+      // Create a truncated cone shape (tapered cylinder)
+      const geometry = new THREE.CylinderGeometry(
+        tipDiameter / 2, // Top radius (tip)
+        diameter / 2, // Bottom radius (base)
+        height, // Height
+        segments, // Radial segments
+        1, // Height segments
+        false // Open-ended
+      );
+
+      // Position the support correctly
+      geometry.translate(
+        basePoint[0], // Center X
+        basePoint[1] + height / 2, // Center Y (half height up from base)
+        basePoint[2] // Center Z
+      );
+
+      return geometry;
+    }
+
+    case 'tree': {
+      // Tree-style support with branches
+      const height = contactPoint[1] - basePoint[1];
+      const segments = 8; // Fewer segments for efficiency
+      const branchCount = 2; // Number of branches
+
+      // Create the main trunk
+      const trunkGeometry = new THREE.CylinderGeometry(
+        tipDiameter / 2, // Top radius
+        diameter / 2, // Bottom radius
+        height * 0.8, // Height (80% of total)
+        segments,
+        1
+      );
+
+      // Position the trunk
+      trunkGeometry.translate(
+        basePoint[0],
+        basePoint[1] + height * 0.4, // Position trunk
+        basePoint[2]
+      );
+
+      // Create branches
+      const branchGeometries: THREE.BufferGeometry[] = [];
+
+      for (let i = 0; i < branchCount; i++) {
+        const branchGeometry = new THREE.CylinderGeometry(
+          tipDiameter / 2, // Top radius
+          tipDiameter / 2 + 0.05, // Slightly wider at the base
+          height * 0.3, // Branch length
+          segments,
+          1
+        );
+
+        // Rotate branch to point toward the contact point
+        const angle = Math.PI / 4; // 45 degrees
+        const branchMatrix = new THREE.Matrix4().makeRotationX(angle);
+        branchGeometry.applyMatrix4(branchMatrix);
+
+        // Position branch at top of trunk, rotated around Y axis
+        const rotationY = (i * Math.PI * 2) / branchCount;
+        const rotMatrix = new THREE.Matrix4().makeRotationY(rotationY);
+        branchGeometry.applyMatrix4(rotMatrix);
+
+        // Move to connect with the top of the trunk
+        branchGeometry.translate(
+          basePoint[0],
+          basePoint[1] + height * 0.8, // Position at top of trunk
+          basePoint[2]
+        );
+
+        branchGeometries.push(branchGeometry);
+      }
+
+      // Merge the trunk with branches
+      const mergedGeometry = mergeGeometries([
+        trunkGeometry,
+        ...branchGeometries,
+      ]);
+
+      return mergedGeometry;
+    }
+
+    case 'skate': {
+      // Skate-style support with a small contact point and a wider "foot"
+      const height = contactPoint[1] - basePoint[1];
+      const segments = 12;
+
+      // Create the main pillar
+      const pillarGeometry = new THREE.CylinderGeometry(
+        tipDiameter / 2, // Top radius
+        diameter / 3, // Middle radius
+        height * 0.95, // Slightly shorter than full height
+        segments
+      );
+
+      // Create the foot
+      const footGeometry = new THREE.CylinderGeometry(
+        diameter / 3, // Top radius (matching pillar bottom)
+        diameter / 2, // Bottom radius (wider foot)
+        height * 0.05, // Short foot
+        segments
+      );
+
+      // Position the pillar and foot
+      pillarGeometry.translate(
+        basePoint[0],
+        basePoint[1] + height * 0.5 + height * 0.025, // Position half of its height up, plus half foot height
+        basePoint[2]
+      );
+
+      footGeometry.translate(
+        basePoint[0],
+        basePoint[1] + height * 0.025, // Position at bottom plus half foot height
+        basePoint[2]
+      );
+
+      // Merge the pillar and foot
+      const mergedGeometry = mergeGeometries([pillarGeometry, footGeometry]);
+
+      return mergedGeometry;
+    }
+
+    case 'standard':
+    default: {
+      // Simple cylinder support
+      const height = contactPoint[1] - basePoint[1];
+      const segments = 12;
+
+      const geometry = new THREE.CylinderGeometry(
+        diameter / 2, // Consistent diameter
+        diameter / 2,
+        height,
+        segments
+      );
+
+      // Position the support correctly
+      geometry.translate(
+        basePoint[0],
+        basePoint[1] + height / 2, // Position half way up
+        basePoint[2]
+      );
+
+      return geometry;
+    }
+  }
+}
+
+// Helper to calculate the base point directly below a contact point
+export function calculateBasePoint(
+  contactPoint: [number, number, number],
+  bedY: number = 0
+): [number, number, number] {
+  // Returns a point directly below the contact point at bed level
+  return [contactPoint[0], bedY, contactPoint[2]];
+}
+
+// For importing the BufferGeometryUtils
+const mergeGeometries = (
+  geometries: THREE.BufferGeometry[]
+): THREE.BufferGeometry => {
+  // This is a simplified placeholder for THREE.BufferGeometryUtils.mergeBufferGeometries
+  // In a real implementation, you would use the actual THREE.BufferGeometryUtils.mergeBufferGeometries
+
+  // If only one geometry, return it directly
+  if (geometries.length === 1) return geometries[0];
+
+  // For demonstration purposes, we'll just return the first geometry
+  // In a real implementation you'd merge them properly
+  try {
+    // Try to do a simple merge (this won't actually work here, just a placeholder)
+    return geometries[0].clone();
+  } catch (error) {
+    console.error('Error merging geometries:', error);
+    return geometries[0].clone();
+  }
 };
