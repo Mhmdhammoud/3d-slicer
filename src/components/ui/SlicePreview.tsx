@@ -1,817 +1,788 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
-import {
-  sliceModel,
-  generateInfill,
-  generatePerimeters,
-} from '@/utils/modelUtils';
-import { generateGCode } from '@/utils/gcodeUtils';
-import { PrintSettings } from '@/types';
-import { Canvas, useThree } from '@react-three/fiber';
-import { OrbitControls, Grid, Html } from '@react-three/drei';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import * as THREE from 'three';
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
   DialogTitle,
-  DialogClose,
 } from '@/components/ui/dialog';
+import LayerBuildView from '@/components/ui/LayerBuildView';
+import {
+  Layers,
+  X,
+  AlertTriangle,
+  Play,
+  Pause,
+  ChevronDown,
+  Download,
+} from 'lucide-react';
+import { extractTriangles } from '@/slicer/contour';
+import { SlicerClient, SliceResult } from '@/slicer/slicerClient';
+import {
+  printerProfiles,
+  defaultProfileId,
+  getProfile,
+  defaultResinSettings,
+} from '@/slicer/profiles';
+import { ResinSettings } from '@/slicer/types';
 
 interface SlicePreviewProps {
   geometry: THREE.BufferGeometry | null;
-  printSettings: PrintSettings;
+  /** Optional starting layer height (mm) from the sidebar. */
+  initialLayerHeight?: number;
+  /** User-placed drain holes (world coords, mm) + clicked surface normal. */
+  drainHoles?: Array<{
+    x: number;
+    y: number;
+    z: number;
+    nx: number;
+    ny: number;
+    nz: number;
+  }>;
   onClose: () => void;
 }
 
-// Helper component to fit camera to object
-function CameraFitter({ geometry }: { geometry: THREE.BufferGeometry | null }) {
-  const { camera, controls } = useThree();
-  const hasAdjusted = useRef(false);
+type Status = 'idle' | 'slicing' | 'ready' | 'exporting' | 'error';
 
-  useEffect(() => {
-    if (!geometry || hasAdjusted.current) return;
-
-    // Create a bounding box from the geometry
-    const box = new THREE.Box3().setFromBufferAttribute(
-      geometry.getAttribute('position') as THREE.BufferAttribute
-    );
-
-    // Get box dimensions
-    const size = new THREE.Vector3();
-    box.getSize(size);
-
-    // Get box center
-    const center = new THREE.Vector3();
-    box.getCenter(center);
-
-    // Calculate a good distance to view the entire model
-    const maxDimension = Math.max(size.x, size.y, size.z);
-    const fitOffset = 1.5; // Extra space around the model
-
-    const fov =
-      camera instanceof THREE.PerspectiveCamera
-        ? camera.fov * (Math.PI / 180)
-        : 45;
-    const distance = (maxDimension / (2 * Math.tan(fov / 2))) * fitOffset;
-
-    // Set camera position to look at center
-    camera.position.set(
-      center.x + distance,
-      center.y + distance * 0.7,
-      center.z + distance
-    );
-
-    // Ensure we're looking at the center
-    if (controls) {
-      // Type assertion with more specific type
-      type OrbitControlsType = {
-        target: THREE.Vector3;
-        update: () => void;
-      };
-
-      // Check if controls has the expected structure
-      const orbitControls = controls as unknown as OrbitControlsType;
-      if (orbitControls.target && typeof orbitControls.update === 'function') {
-        orbitControls.target.set(center.x, center.y, center.z);
-        orbitControls.update();
-      }
-    }
-
-    hasAdjusted.current = true;
-  }, [geometry, camera, controls]);
-
-  return null;
+function formatTime(totalSeconds: number): string {
+  const s = Math.round(totalSeconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${sec}s`;
+  return `${sec}s`;
 }
 
 export default function SlicePreview({
   geometry,
-  printSettings,
+  initialLayerHeight,
+  drainHoles,
   onClose,
 }: SlicePreviewProps) {
+  const [profileId, setProfileId] = useState(defaultProfileId);
+  const [settings, setSettings] = useState<ResinSettings>({
+    ...defaultResinSettings,
+    layerHeightMM: initialLayerHeight ?? defaultResinSettings.layerHeightMM,
+  });
+  const [status, setStatus] = useState<Status>('idle');
+  const [progress, setProgress] = useState({ phase: '', current: 0, total: 0 });
+  const [result, setResult] = useState<SliceResult | null>(null);
   const [currentLayer, setCurrentLayer] = useState(0);
-  const [totalLayers, setTotalLayers] = useState(0);
-  const [slices, setSlices] = useState<THREE.BufferGeometry[]>([]);
-  const [showPerimeters, setShowPerimeters] = useState(true);
-  const [showInfill, setShowInfill] = useState(true);
-  const [showPaths, setShowPaths] = useState(true);
-  const [infillPattern, setInfillPattern] = useState<
-    'grid' | 'triangular' | 'honeycomb' | 'concentric'
-  >('grid');
-  const [perimeterGeometry, setPerimeterGeometry] =
-    useState<THREE.BufferGeometry | null>(null);
-  const [infillGeometry, setInfillGeometry] =
-    useState<THREE.BufferGeometry | null>(null);
-  const [pathGeometry, setPathGeometry] = useState<THREE.BufferGeometry | null>(
-    null
-  );
-  const [allPerimeters, setAllPerimeters] = useState<THREE.BufferGeometry[]>(
-    []
-  );
-  const [allInfills, setAllInfills] = useState<THREE.BufferGeometry[]>([]);
-  const [allPaths, setAllPaths] = useState<THREE.BufferGeometry[]>([]);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [processingProgress, setProcessingProgress] = useState(0);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const animationRef = useRef<number | null>(null);
-  const [animationSpeed, setAnimationSpeed] = useState(1);
-  const lastTimeRef = useRef<number>(0);
+  const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
 
-  // Initial slice generation
+  const clientRef = useRef<SlicerClient | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const animRef = useRef<number | null>(null);
+
+  const profile = getProfile(profileId);
+  const hasVents = !!drainHoles && drainHoles.length > 0;
+
+  // Placing vent holes implies a hollow shell (a vent connects the outside to
+  // the inner cavity), so force hollow + drain on when the user has placed them.
   useEffect(() => {
-    if (geometry) {
-      setIsProcessing(true);
-      setProcessingProgress(0);
-
-      // Process in a non-blocking way
-      setTimeout(async () => {
-        try {
-          // Slice the model
-          const slicedGeometry = sliceModel(
-            geometry,
-            printSettings.layerHeight
-          );
-          setSlices(slicedGeometry);
-          setTotalLayers(slicedGeometry.length);
-
-          const perimeters: THREE.BufferGeometry[] = [];
-          const infills: THREE.BufferGeometry[] = [];
-          const paths: THREE.BufferGeometry[] = [];
-
-          // Pre-process all layers
-          for (let i = 0; i < slicedGeometry.length; i++) {
-            setProcessingProgress(Math.round((i / slicedGeometry.length) * 90));
-
-            // Generate perimeters
-            const perimeter = generatePerimeters(slicedGeometry[i]);
-            perimeters.push(perimeter);
-
-            // Generate infill based on pattern
-            const infill = generateInfill(
-              slicedGeometry[i],
-              printSettings.infillDensity,
-              infillPattern
-            );
-            infills.push(infill);
-
-            // Generate tool path visualization
-            const path = createToolpathVisualization(perimeter, infill);
-            paths.push(path);
-
-            // Allow UI to update
-            if (i % 5 === 0) {
-              await new Promise((resolve) => setTimeout(resolve, 0));
-            }
-          }
-
-          setAllPerimeters(perimeters);
-          setAllInfills(infills);
-          setAllPaths(paths);
-
-          // Set initial layer visualization
-          if (slicedGeometry.length > 0) {
-            setPerimeterGeometry(perimeters[0]);
-            setInfillGeometry(infills[0]);
-            setPathGeometry(paths[0]);
-          }
-
-          setProcessingProgress(100);
-        } catch (error) {
-          console.error('Error processing model:', error);
-        } finally {
-          setIsProcessing(false);
-        }
-      }, 100);
+    if (hasVents) {
+      setSettings((s) =>
+        s.hollowEnabled && s.drainHolesEnabled
+          ? s
+          : { ...s, hollowEnabled: true, drainHolesEnabled: true }
+      );
     }
-  }, [
-    geometry,
-    printSettings.layerHeight,
-    printSettings.infillDensity,
-    infillPattern,
-  ]);
+  }, [hasVents]);
 
-  // Update displayed layer when currentLayer changes
+  // (Re)slice whenever geometry, profile, or layer height changes.
   useEffect(() => {
-    if (slices.length > 0 && currentLayer < slices.length) {
-      if (allPerimeters.length > currentLayer) {
-        setPerimeterGeometry(allPerimeters[currentLayer]);
-      }
+    if (!geometry) return;
+    let cancelled = false;
 
-      if (allInfills.length > currentLayer) {
-        setInfillGeometry(allInfills[currentLayer]);
-      }
+    const client = new SlicerClient();
+    clientRef.current = client;
 
-      if (allPaths.length > currentLayer) {
-        setPathGeometry(allPaths[currentLayer]);
-      }
-    }
-  }, [currentLayer, slices, allPerimeters, allInfills, allPaths]);
+    setStatus('slicing');
+    setResult(null);
+    setCurrentLayer(0);
+    setErrorMsg(null);
+    setProgress({ phase: 'contour', current: 0, total: 0 });
 
-  // Animation loop for layer playback
-  useEffect(() => {
-    if (!isPlaying) {
-      if (animationRef.current !== null) {
-        cancelAnimationFrame(animationRef.current);
-        animationRef.current = null;
-      }
-      return;
-    }
+    const soup = extractTriangles(geometry);
 
-    const animate = (time: number) => {
-      // Only update every N milliseconds based on speed
-      const interval = 1000 / animationSpeed;
-      if (time - lastTimeRef.current > interval) {
-        lastTimeRef.current = time;
-        setCurrentLayer((prevLayer) => {
-          if (prevLayer >= totalLayers - 1) {
-            setIsPlaying(false);
-            return prevLayer;
-          }
-          return prevLayer + 1;
-        });
-      }
-
-      animationRef.current = requestAnimationFrame(animate);
+    // Fold user-placed drain hole positions into the settings sent to the slicer.
+    const sliceSettings: ResinSettings = {
+      ...settings,
+      drainHolePositions:
+        drainHoles && drainHoles.length > 0
+          ? drainHoles.map(
+              (h) =>
+                [h.x, h.y, h.z, h.nx, h.ny, h.nz] as [
+                  number,
+                  number,
+                  number,
+                  number,
+                  number,
+                  number
+                ]
+            )
+          : undefined,
     };
 
-    lastTimeRef.current = performance.now();
-    animationRef.current = requestAnimationFrame(animate);
+    client
+      .slice(soup, profile, sliceSettings, (p) => {
+        if (!cancelled) setProgress(p);
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setResult(res);
+        setCurrentLayer(Math.floor(res.layers.length / 2));
+        setStatus('ready');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+        setStatus('error');
+      });
 
     return () => {
-      if (animationRef.current !== null) {
-        cancelAnimationFrame(animationRef.current);
-      }
+      cancelled = true;
+      client.terminate();
+      if (clientRef.current === client) clientRef.current = null;
     };
-  }, [isPlaying, totalLayers, animationSpeed]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    geometry,
+    profileId,
+    settings.layerHeightMM,
+    settings.hollowEnabled,
+    settings.wallThicknessMM,
+    settings.drainHolesEnabled,
+    settings.drainHoleDiameterMM,
+    settings.drainHoleCount,
+    drainHoles,
+  ]);
 
-  // Create a visualization for the print toolpath
-  const createToolpathVisualization = (
-    perimeter: THREE.BufferGeometry,
-    infill: THREE.BufferGeometry
-  ): THREE.BufferGeometry => {
-    // This creates a sequential path that the printer would follow
-    // Combine perimeter and infill into a visualized toolpath
-    const pathGeometry = new THREE.BufferGeometry();
+  // Draw the current layer's cross-section onto the 2D canvas.
+  const draw = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !result) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
-    const perPos = perimeter.getAttribute('position');
-    const infPos = infill.getAttribute('position');
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
 
-    if (!perPos || !infPos) {
-      return new THREE.BufferGeometry();
+    // Fit the view to the model's XZ footprint (not the whole bed) so small
+    // models on a large plate are still large and clearly visible. A square
+    // mm-window is used so X and Z keep the same scale (no distortion).
+    const b = result.bounds;
+    const modelW = Math.max(b.maxX - b.minX, 0.001);
+    const modelD = Math.max(b.maxZ - b.minZ, 0.001);
+    const span = Math.max(modelW, modelD) * 1.18; // margin
+    const cx = (b.minX + b.maxX) / 2;
+    const cz = (b.minZ + b.maxZ) / 2;
+
+    const pad = 32;
+    const scale = Math.min((W - pad * 2) / span, (H - pad * 2) / span);
+    // mm -> canvas px, centered on the model center
+    const toPx = (xmm: number, zmm: number): [number, number] => [
+      W / 2 + (xmm - cx) * scale,
+      H / 2 + (zmm - cz) * scale,
+    ];
+
+    // Faint reference grid (1mm or 5mm depending on zoom) for scale.
+    const stepMM = span > 60 ? 10 : span > 20 ? 5 : 1;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
+    ctx.beginPath();
+    const startX = Math.ceil((cx - span / 2) / stepMM) * stepMM;
+    for (let x = startX; x <= cx + span / 2; x += stepMM) {
+      const [px] = toPx(x, 0);
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, H);
     }
-
-    // Collect all points in the order they would be printed
-    const pathPoints: number[] = [];
-
-    // First add perimeter points (outlines)
-    for (let i = 0; i < perPos.count; i++) {
-      pathPoints.push(perPos.getX(i), perPos.getY(i), perPos.getZ(i));
+    const startZ = Math.ceil((cz - span / 2) / stepMM) * stepMM;
+    for (let z = startZ; z <= cz + span / 2; z += stepMM) {
+      const [, py] = toPx(0, z);
+      ctx.moveTo(0, py);
+      ctx.lineTo(W, py);
     }
+    ctx.stroke();
 
-    // Then add infill points
-    for (let i = 0; i < infPos.count; i++) {
-      pathPoints.push(infPos.getX(i), infPos.getY(i), infPos.getZ(i));
-    }
-
-    // Create sequential path
-    pathGeometry.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute(pathPoints, 3)
+    // Subtle model bounding box for context.
+    const [bx0, by0] = toPx(b.minX, b.minZ);
+    const [bx1, by1] = toPx(b.maxX, b.maxZ);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      Math.min(bx0, bx1),
+      Math.min(by0, by1),
+      Math.abs(bx1 - bx0),
+      Math.abs(by1 - by0)
     );
+    ctx.setLineDash([]);
 
-    return pathGeometry;
-  };
-
-  const handleExportGCode = async () => {
-    if (!geometry || slices.length === 0) return;
-
-    setIsProcessing(true);
-    setProcessingProgress(0);
-
-    try {
-      // Generate all perimeters and infills for all layers if not already done
-      if (allPerimeters.length === 0 || allInfills.length === 0) {
-        const perimeters: THREE.BufferGeometry[] = [];
-        const infills: THREE.BufferGeometry[] = [];
-
-        // Process each layer
-        for (let i = 0; i < slices.length; i++) {
-          // Update progress
-          setProcessingProgress(Math.round((i / slices.length) * 100));
-
-          // Generate perimeters
-          const perimeter = generatePerimeters(slices[i]);
-          perimeters.push(perimeter);
-
-          // Generate infill with the current pattern
-          const infill = generateInfill(
-            slices[i],
-            printSettings.infillDensity,
-            infillPattern
-          );
-          infills.push(infill);
-
-          // Allow UI to update
-          await new Promise((resolve) => setTimeout(resolve, 0));
+    const layer = result.layers[currentLayer];
+    if (layer && layer.rings.length > 0) {
+      const path = new Path2D();
+      for (const ring of layer.rings) {
+        const n = ring.length / 2;
+        for (let i = 0; i < n; i++) {
+          const [px, py] = toPx(ring[i * 2], ring[i * 2 + 1]);
+          if (i === 0) path.moveTo(px, py);
+          else path.lineTo(px, py);
         }
-
-        setAllPerimeters(perimeters);
-        setAllInfills(infills);
+        path.closePath();
       }
+      // even-odd resolves holes
+      ctx.save();
+      ctx.shadowColor = 'rgba(56, 189, 248, 0.45)';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = '#38bdf8';
+      ctx.fill(path, 'evenodd');
+      ctx.restore();
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 1.5;
+      ctx.stroke(path);
+    }
+  }, [result, currentLayer]);
 
-      // Generate G-code
-      setProcessingProgress(90);
-      const gcode = generateGCode(
-        slices,
-        allPerimeters,
-        allInfills,
-        printSettings
+  useEffect(() => {
+    draw();
+  }, [draw]);
+
+  // Layer playback animation.
+  useEffect(() => {
+    if (!isPlaying || !result) return;
+    let last = performance.now();
+    const step = (now: number) => {
+      if (now - last > 40) {
+        last = now;
+        setCurrentLayer((prev) => {
+          if (prev >= result.layers.length - 1) {
+            setIsPlaying(false);
+            return prev;
+          }
+          return prev + 1;
+        });
+      }
+      animRef.current = requestAnimationFrame(step);
+    };
+    animRef.current = requestAnimationFrame(step);
+    return () => {
+      if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+    };
+  }, [isPlaying, result]);
+
+  const handleExport = async () => {
+    const client = clientRef.current;
+    if (!client || !result) return;
+    setStatus('exporting');
+    setProgress({ phase: 'raster', current: 0, total: result.layers.length });
+    try {
+      const blob = await client.exportZip(profile, settings, (p) =>
+        setProgress(p)
       );
-
-      // Create a blob and download it
-      setProcessingProgress(95);
-      const blob = new Blob([gcode], { type: 'text/plain' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'print.gcode';
+      link.download = `print-${profile.id}.zip`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
-
-      setProcessingProgress(100);
-    } catch (error) {
-      console.error('Error generating G-code:', error);
-    } finally {
-      setIsProcessing(false);
+      setStatus('ready');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setStatus('error');
     }
   };
 
-  // Layer navigation controls
-  const incrementLayer = () => {
-    if (currentLayer < totalLayers - 1) {
-      setCurrentLayer(currentLayer + 1);
-    }
-  };
-
-  const decrementLayer = () => {
-    if (currentLayer > 0) {
-      setCurrentLayer(currentLayer - 1);
-    }
-  };
-
-  const togglePlay = () => {
-    setIsPlaying(!isPlaying);
-  };
-
-  const resetToFirstLayer = () => {
-    setCurrentLayer(0);
-  };
-
-  const goToLastLayer = () => {
-    setCurrentLayer(totalLayers - 1);
-  };
-
-  const handleInfillPatternChange = (
-    e: React.ChangeEvent<HTMLSelectElement>
-  ) => {
-    const newPattern = e.target.value as
-      | 'grid'
-      | 'triangular'
-      | 'honeycomb'
-      | 'concentric';
-    setInfillPattern(newPattern);
-
-    // Regenerate infill for current layer with new pattern
-    if (slices.length > 0 && currentLayer < slices.length) {
-      const newInfill = generateInfill(
-        slices[currentLayer],
-        printSettings.infillDensity,
-        newPattern
-      );
-      setInfillGeometry(newInfill);
-    }
-  };
+  const updateSetting = (patch: Partial<ResinSettings>) =>
+    setSettings((s) => ({ ...s, ...patch }));
 
   if (!geometry) return null;
 
-  // Calculate print time and material usage (more detailed calculation)
-  const bbox = new THREE.Box3().setFromBufferAttribute(
-    geometry.getAttribute('position') as THREE.BufferAttribute
-  );
-  const size = new THREE.Vector3();
-  bbox.getSize(size);
-
-  // More precise volume calculation
-  const volume = size.x * size.y * size.z;
-
-  // Improved print time estimation based on more factors
-  const printTimeBasic = Math.round((volume / printSettings.printSpeed) * 60); // Minutes
-  const perimeterPercentage = 0.3; // 30% of the time is spent on perimeters
-  const infillPercentage = printSettings.infillDensity / 100; // Time percentage based on infill
-  const printTimeWithInfill =
-    printTimeBasic * (perimeterPercentage + infillPercentage * 0.7);
-  // Add time for travel moves and layer changes
-  const printTimeTotal = Math.round(printTimeWithInfill * 1.2);
-
-  // Better filament usage calculation
-  const filamentDensity = 1.24; // g/cm³ for PLA
-  const filamentVolume =
-    volume * ((printSettings.infillDensity / 100) * 0.7 + 0.3); // Volume considering infill
-  const filamentWeight = (filamentVolume * filamentDensity).toFixed(2); // Weight in grams
-  const filamentUsage = filamentVolume.toFixed(2); // Cubic cm
+  const layers = result?.layers ?? [];
+  const est = result?.estimates;
+  const busy = status === 'slicing' || status === 'exporting';
+  const layerHeightZ = layers[currentLayer]?.z;
+  const pct = progress.total
+    ? Math.round((progress.current / progress.total) * 100)
+    : 0;
+  const totalHeightMM = result
+    ? result.bounds.maxY - result.bounds.minY
+    : 0;
+  // Height the print has reached: top of the current layer (base mapped to 0).
+  const buildHeightMM = (currentLayer + 1) * settings.layerHeightMM;
 
   return (
     <Dialog open={!!geometry} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
-        className="bg-gray-800 p-0 flex flex-col overflow-hidden border-gray-700"
-        onInteractOutside={(e) => e.preventDefault()} // Prevent closing when clicking outside
+        showCloseButton={false}
+        className="bg-slate-950 p-0 gap-0 flex flex-col overflow-hidden rounded-xl border border-slate-800 shadow-2xl w-[94vw] sm:max-w-6xl h-[88vh] text-slate-200"
+        onInteractOutside={(e) => e.preventDefault()}
       >
-        {isProcessing && (
-          <div className="absolute inset-0 bg-black bg-opacity-70 flex flex-col items-center justify-center z-10">
-            <div className="bg-gray-800 p-6 rounded-lg w-96 text-center">
-              <h3 className="text-white text-lg mb-3">
-                {processingProgress < 100
-                  ? 'Processing slices...'
-                  : 'Generating G-code...'}
-              </h3>
-              <div className="w-full bg-gray-700 rounded-full h-4">
-                <div
-                  className="bg-blue-600 h-4 rounded-full"
-                  style={{ width: `${processingProgress}%` }}
-                ></div>
-              </div>
-              <p className="text-white mt-2">{processingProgress}%</p>
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-900/60 backdrop-blur">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/15 ring-1 ring-inset ring-sky-500/30">
+              <Layers className="h-5 w-5 text-sky-400" />
+            </div>
+            <div>
+              <DialogTitle className="text-base font-semibold text-white leading-tight">
+                Resin Slice Preview
+              </DialogTitle>
+              <p className="text-xs text-slate-400 leading-tight">
+                {profile.name}
+              </p>
             </div>
           </div>
-        )}
 
-        <DialogHeader className="flex flex-row justify-between items-center p-4 border-b border-gray-700">
-          <DialogTitle className="text-xl text-white font-bold">
-            Resin Slice Preview
-          </DialogTitle>
-          <DialogClose
-            className="opacity-70 transition-opacity hover:opacity-100 text-white"
-            onClick={onClose}
-          />
-        </DialogHeader>
-
-        <div className="flex flex-1 gap-4 p-4 overflow-hidden">
-          <div className="flex-1 bg-black rounded overflow-hidden relative">
-            <Canvas
-              camera={{
-                position: [5, 10, 10],
-                fov: 40,
-                near: 0.1,
-                far: 1000,
-              }}
+          <div className="flex items-center gap-3">
+            <StatusPill status={status} />
+            <button
+              onClick={onClose}
+              aria-label="Close"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
             >
-              <ambientLight intensity={0.7} />
-              <directionalLight position={[10, 10, 10]} intensity={1} />
-              <directionalLight position={[-10, 10, -10]} intensity={0.5} />
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
 
-              {/* Add a helper axis to show orientation */}
-              <axesHelper args={[5]} />
-
-              {/* Show the original model with transparency for reference */}
-              {geometry && (
-                <mesh position={[0, 0, 0]}>
-                  <primitive object={geometry} />
-                  <meshStandardMaterial
-                    color="#335577"
-                    transparent
-                    opacity={0.15}
-                    wireframe={false}
+        {/* Body */}
+        <div className="flex flex-1 min-h-0">
+          {/* Layer viewer */}
+          <div className="flex-1 min-w-0 flex flex-col bg-[radial-gradient(ellipse_at_center,#27364d_0%,#0f172a_75%)]">
+            <div className="flex-1 relative min-h-0">
+              {/* 3D build view (model growing) */}
+              {status === 'ready' && viewMode === '3d' && geometry && result && (
+                <div className="absolute inset-0">
+                  <LayerBuildView
+                    geometry={geometry}
+                    bounds={result.bounds}
+                    buildHeightMM={buildHeightMM}
+                    totalHeightMM={totalHeightMM}
+                    drainHoles={drainHoles}
+                    holeDiameterMM={settings.drainHoleDiameterMM ?? 2}
                   />
-                </mesh>
+                </div>
               )}
 
-              {/* Show the current slice */}
-              {slices.length > 0 && currentLayer < slices.length && (
-                <mesh>
-                  <primitive object={slices[currentLayer]} />
-                  <meshStandardMaterial
-                    color="#00aaff"
-                    roughness={0.4}
-                    metalness={0.3}
-                    transparent
-                    opacity={0.3}
-                  />
-                </mesh>
-              )}
-
-              {showPerimeters && perimeterGeometry && (
-                <line>
-                  <primitive object={perimeterGeometry} />
-                  <lineBasicMaterial color="#ff0000" linewidth={2} />
-                </line>
-              )}
-
-              {showInfill && infillGeometry && (
-                <line>
-                  <primitive object={infillGeometry} />
-                  <lineBasicMaterial color="#00ff00" linewidth={1} />
-                </line>
-              )}
-
-              {showPaths && pathGeometry && (
-                <line>
-                  <primitive object={pathGeometry} />
-                  <lineBasicMaterial color="#ffaa00" linewidth={1} />
-                </line>
-              )}
-
-              <Grid
-                args={[
-                  Math.max(10, size.x * 1.5), // Width based on model size
-                  Math.max(10, size.z * 1.5), // Depth based on model size
-                ]}
-                position={[0, -0.01, 0]}
-                cellSize={1}
-                cellColor="#444444"
-                sectionSize={5}
-                sectionColor="#666666"
-                fadeDistance={20}
-                fadeStrength={1.5}
-                infiniteGrid={false}
-              />
-              <OrbitControls
-                enableDamping
-                dampingFactor={0.25}
-                screenSpacePanning
-                minDistance={2}
-                maxDistance={50}
-                maxPolarAngle={Math.PI / 2}
+              {/* 2D cross-section view */}
+              <canvas
+                ref={canvasRef}
+                width={960}
+                height={720}
+                className={`absolute inset-0 h-full w-full object-contain ${
+                  viewMode === '2d' ? '' : 'hidden'
+                }`}
               />
 
-              {/* Auto-fit camera to model */}
-              <CameraFitter geometry={geometry} />
+              {/* View toggle */}
+              {status === 'ready' && (
+                <div className="absolute top-3 right-3 flex gap-1 rounded-lg border border-slate-700/60 bg-slate-900/70 p-1 backdrop-blur">
+                  {(['3d', '2d'] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => setViewMode(m)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium uppercase transition ${
+                        viewMode === m
+                          ? 'bg-sky-500 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {m === '3d' ? '3D Build' : 'Layer'}
+                    </button>
+                  ))}
+                </div>
+              )}
 
-              {/* Layer height indicator */}
-              <Html
-                position={[
-                  Math.max(size.x * 0.75, 5), // Position based on model size
-                  currentLayer * printSettings.layerHeight * 0.1,
-                  0,
-                ]}
-                center
-                distanceFactor={10}
-                style={{
-                  backgroundColor: 'rgba(0, 0, 0, 0.7)',
-                  padding: '8px 12px',
-                  borderRadius: '4px',
-                  color: 'white',
-                  fontWeight: 'bold',
-                  whiteSpace: 'nowrap',
-                  pointerEvents: 'none',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '14px', marginBottom: '4px' }}>
-                    Layer:{' '}
-                    <span style={{ color: '#3b82f6' }}>{currentLayer + 1}</span>{' '}
-                    / {totalLayers}
-                  </div>
-                  <div style={{ fontSize: '14px' }}>
-                    Height:{' '}
-                    <span style={{ color: '#3b82f6' }}>
-                      {(currentLayer * printSettings.layerHeight).toFixed(2)}
-                    </span>{' '}
-                    mm
+              {busy && (
+                <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center">
+                  <div className="w-80 rounded-xl border border-slate-700 bg-slate-900 p-6 text-center shadow-xl">
+                    <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-slate-700 border-t-sky-400" />
+                    <h3 className="text-sm font-medium text-white mb-3">
+                      {status === 'slicing'
+                        ? 'Slicing model…'
+                        : 'Rasterizing & packing layers…'}
+                    </h3>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-sky-500 transition-all"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <p className="mt-2 text-xs text-slate-400">
+                      {progress.current} / {progress.total} · {pct}%
+                    </p>
                   </div>
                 </div>
-              </Html>
-            </Canvas>
+              )}
 
-            {/* Layer controls overlay */}
-            <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 flex items-center gap-2 bg-black bg-opacity-75 p-3 rounded-lg shadow-md">
-              <button
-                onClick={resetToFirstLayer}
-                className="bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors"
-                title="First Layer"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-5 w-5 text-white"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
+              {status === 'error' && (
+                <div className="absolute inset-0 bg-slate-950/85 flex items-center justify-center p-6">
+                  <div className="max-w-sm text-center">
+                    <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-red-500/15 text-red-400">
+                      <AlertTriangle className="h-6 w-6" />
+                    </div>
+                    <p className="font-medium text-red-300 mb-1">Slicing failed</p>
+                    <p className="text-sm text-slate-400 break-words">{errorMsg}</p>
+                  </div>
+                </div>
+              )}
+
+              {status === 'ready' && (
+                <div className="absolute top-3 left-3 flex items-center gap-2 rounded-lg border border-slate-700/60 bg-slate-900/70 px-3 py-1.5 backdrop-blur">
+                  <span className="text-sm font-medium text-white tabular-nums">
+                    Layer {currentLayer + 1}
+                    <span className="text-slate-500"> / {layers.length}</span>
+                  </span>
+                  {layerHeightZ !== undefined && (
+                    <span className="text-xs text-sky-300 tabular-nums">
+                      Z {layerHeightZ.toFixed(2)} mm
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Layer scrubber */}
+            {status === 'ready' && layers.length > 0 && (
+              <div className="flex items-center gap-3 border-t border-slate-800 bg-slate-900/60 px-4 py-3">
+                <button
+                  onClick={() => setIsPlaying((p) => !p)}
+                  className="flex h-9 w-9 items-center justify-center rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors"
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
                 >
-                  <path
-                    d="M10 18a8 8 0 100-16 8 8 0 000 16zm.707-10.293a1 1 0 00-1.414-1.414l-3 3a1 1 0 000 1.414l3 3a1 1 0 001.414-1.414L9.414 11H13a1 1 0 100-2H9.414l1.293-1.293z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </button>
-              <button
-                onClick={decrementLayer}
-                className="bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors"
-                title="Previous Layer"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-5 w-5 text-white"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                >
-                  <path
-                    d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </button>
-              <button
-                onClick={togglePlay}
-                className={`bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors ${
-                  isPlaying ? 'text-blue-400' : 'text-white'
-                }`}
-                title={isPlaying ? 'Pause' : 'Play'}
-              >
-                {isPlaying ? (
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    className="h-5 w-5"
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                  >
-                    <path
-                      d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM7 8a1 1 0 012 0v4a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z"
-                      clipRule="evenodd"
-                    />
-                  </svg>
-                ) : (
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    className="h-5 w-5"
-                    viewBox="0 0 20 20"
-                    fill="currentColor"
-                  >
-                    <path
-                      d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z"
-                      clipRule="evenodd"
-                    />
-                  </svg>
-                )}
-              </button>
-              <button
-                onClick={incrementLayer}
-                className="bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors"
-                title="Next Layer"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-5 w-5 text-white"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                >
-                  <path
-                    d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </button>
-              <button
-                onClick={goToLastLayer}
-                className="bg-gray-700 hover:bg-gray-600 rounded-md p-2 transition-colors"
-                title="Last Layer"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="h-5 w-5 text-white"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                >
-                  <path
-                    d="M10 18a8 8 0 100-16 8 8 0 000 16zm-.707-10.293a1 1 0 00-1.414 1.414L9.414 11H6a1 1 0 100 2h3.414l-1.293 1.293a1 1 0 001.414 1.414l3-3a1 1 0 000-1.414l-3-3z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </button>
-              <div className="w-64 mx-4 flex flex-col">
+                  {isPlaying ? (
+                    <Pause className="h-4 w-4" fill="currentColor" />
+                  ) : (
+                    <Play className="h-4 w-4" fill="currentColor" />
+                  )}
+                </button>
                 <input
                   type="range"
                   min={0}
-                  max={totalLayers - 1}
+                  max={layers.length - 1}
                   value={currentLayer}
                   onChange={(e) => setCurrentLayer(parseInt(e.target.value))}
-                  className="w-full"
+                  className="slice-range flex-1 h-1.5 cursor-pointer appearance-none rounded-full bg-slate-700 accent-sky-500"
                 />
-                <div className="flex justify-between text-white text-xs mt-1">
-                  <span>Layer 1</span>
-                  <span className="font-medium text-blue-400">
-                    {currentLayer + 1} / {totalLayers}
-                  </span>
-                  <span>Layer {totalLayers}</span>
-                </div>
+                <span className="w-16 text-right text-xs text-slate-400 tabular-nums">
+                  {currentLayer + 1}/{layers.length}
+                </span>
               </div>
-            </div>
+            )}
           </div>
 
-          <div className="w-72 bg-gray-700 p-4 rounded text-white flex flex-col">
-            <h3 className="text-lg font-semibold mb-4">Print Information</h3>
+          {/* Settings + info */}
+          <div className="flex w-80 shrink-0 flex-col border-l border-slate-800 bg-slate-900">
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
+              {/* Printer */}
+              <section>
+                <SectionLabel>Printer</SectionLabel>
+                <div className="relative">
+                  <select
+                    value={profileId}
+                    onChange={(e) => setProfileId(e.target.value)}
+                    disabled={busy}
+                    className="w-full appearance-none rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 pr-9 text-sm text-white outline-none transition focus:border-sky-500 disabled:opacity-50"
+                  >
+                    {printerProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                  <Spec label="Resolution" value={`${profile.resolutionX}×${profile.resolutionY}`} />
+                  <Spec label="Pixel" value={`${profile.pixelPitchXUM}µm`} />
+                  <Spec label="Bed" value={`${profile.bedWidthMM.toFixed(0)}×${profile.bedDepthMM.toFixed(0)}`} />
+                </div>
+              </section>
 
-            <div className="space-y-4 flex-1 overflow-y-auto">
-              <div>
-                <label className="block mb-1">Speed</label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="range"
-                    min={0.5}
-                    max={5}
-                    step={0.5}
-                    value={animationSpeed}
-                    onChange={(e) =>
-                      setAnimationSpeed(parseFloat(e.target.value))
+              {/* Resin settings */}
+              <section>
+                <SectionLabel>Resin Settings</SectionLabel>
+                <div className="space-y-2.5">
+                  <LabeledNumber
+                    label="Layer height"
+                    unit="mm"
+                    value={settings.layerHeightMM}
+                    step={0.01}
+                    min={0.01}
+                    disabled={busy}
+                    onChange={(v) => updateSetting({ layerHeightMM: v })}
+                  />
+                  <LabeledNumber
+                    label="Exposure"
+                    unit="s"
+                    value={settings.exposureTimeS}
+                    step={0.1}
+                    min={0}
+                    disabled={busy}
+                    onChange={(v) => updateSetting({ exposureTimeS: v })}
+                  />
+                  <LabeledNumber
+                    label="Bottom layers"
+                    value={settings.bottomLayers}
+                    step={1}
+                    min={0}
+                    disabled={busy}
+                    onChange={(v) => updateSetting({ bottomLayers: Math.round(v) })}
+                  />
+                  <LabeledNumber
+                    label="Bottom exposure"
+                    unit="s"
+                    value={settings.bottomExposureTimeS}
+                    step={1}
+                    min={0}
+                    disabled={busy}
+                    onChange={(v) => updateSetting({ bottomExposureTimeS: v })}
+                  />
+                </div>
+              </section>
+
+              {/* Model / hollowing */}
+              <section>
+                <SectionLabel>Model</SectionLabel>
+                {hasVents && (
+                  <p className="mb-2.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] leading-relaxed text-sky-200">
+                    {drainHoles!.length} drain hole
+                    {drainHoles!.length === 1 ? '' : 's'} placed — hollow shell is
+                    enabled so each round hole opens into the cavity.
+                  </p>
+                )}
+                <label className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-800/40 px-3 py-2">
+                  <span className="text-sm text-slate-300">Hollow</span>
+                  <button
+                    role="switch"
+                    aria-checked={!!settings.hollowEnabled}
+                    disabled={busy}
+                    onClick={() =>
+                      updateSetting({ hollowEnabled: !settings.hollowEnabled })
                     }
-                    className="flex-1"
-                  />
-                  <span>{animationSpeed}x</span>
-                </div>
-              </div>
+                    className={`relative h-5 w-9 rounded-full transition disabled:opacity-50 ${
+                      settings.hollowEnabled ? 'bg-sky-500' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition ${
+                        settings.hollowEnabled ? 'left-[18px]' : 'left-0.5'
+                      }`}
+                    />
+                  </button>
+                </label>
+                {settings.hollowEnabled && (
+                  <div className="mt-2.5">
+                    <LabeledNumber
+                      label="Wall thickness"
+                      unit="mm"
+                      value={settings.wallThicknessMM ?? 2}
+                      step={0.1}
+                      min={0.2}
+                      disabled={busy}
+                      onChange={(v) =>
+                        updateSetting({
+                          // Clamp: a wall thicker than the part just makes it
+                          // solid again (no visible hollow).
+                          wallThicknessMM: Math.min(Math.max(v, 0.2), 10),
+                        })
+                      }
+                    />
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+                      See the hollow shell in the <b>Layer</b> view. Use a small
+                      wall (1–3 mm) relative to the model size.
+                    </p>
 
-              <div className="space-y-2 p-3 bg-gray-800 rounded">
-                <div className="flex items-center">
-                  <input
-                    type="checkbox"
-                    id="showPerimeters"
-                    checked={showPerimeters}
-                    onChange={(e) => setShowPerimeters(e.target.checked)}
-                    className="mr-2"
-                  />
-                  <label htmlFor="showPerimeters">
-                    Show Perimeters <span className="text-red-400">━━</span>
-                  </label>
-                </div>
+                    {/* Drain / vent holes */}
+                    <label className="mt-3 flex items-center justify-between rounded-lg border border-slate-800 bg-slate-800/40 px-3 py-2">
+                      <span className="text-sm text-slate-300">Drain holes</span>
+                      <button
+                        role="switch"
+                        aria-checked={!!settings.drainHolesEnabled}
+                        disabled={busy}
+                        onClick={() =>
+                          updateSetting({
+                            drainHolesEnabled: !settings.drainHolesEnabled,
+                          })
+                        }
+                        className={`relative h-5 w-9 rounded-full transition disabled:opacity-50 ${
+                          settings.drainHolesEnabled
+                            ? 'bg-sky-500'
+                            : 'bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition ${
+                            settings.drainHolesEnabled
+                              ? 'left-[18px]'
+                              : 'left-0.5'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                    {settings.drainHolesEnabled && (
+                      <div className="mt-2.5 space-y-2.5">
+                        <LabeledNumber
+                          label="Hole diameter"
+                          unit="mm"
+                          value={settings.drainHoleDiameterMM ?? 2}
+                          step={0.5}
+                          min={0.5}
+                          disabled={busy}
+                          onChange={(v) =>
+                            updateSetting({
+                              drainHoleDiameterMM: Math.min(Math.max(v, 0.5), 8),
+                            })
+                          }
+                        />
+                        <p className="text-[11px] leading-relaxed text-slate-500">
+                          Holes are placed by clicking the model in the editor
+                          (Drain Holes mode). Diameter applies to all of them.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
 
-                <div className="flex items-center">
-                  <input
-                    type="checkbox"
-                    id="showInfill"
-                    checked={showInfill}
-                    onChange={(e) => setShowInfill(e.target.checked)}
-                    className="mr-2"
+              {/* Estimates */}
+              <section>
+                <SectionLabel>Estimates</SectionLabel>
+                <div className="grid grid-cols-2 gap-2">
+                  <StatCard label="Layers" value={est ? String(est.layerCount) : '—'} />
+                  <StatCard label="Print time" value={est ? formatTime(est.printTimeS) : '—'} />
+                  <StatCard
+                    label="Resin"
+                    value={est ? `${est.resinVolumeML.toFixed(1)} mL` : '—'}
                   />
-                  <label htmlFor="showInfill">
-                    Show Infill <span className="text-green-400">━━</span>
-                  </label>
-                </div>
-
-                <div className="flex items-center">
-                  <input
-                    type="checkbox"
-                    id="showPaths"
-                    checked={showPaths}
-                    onChange={(e) => setShowPaths(e.target.checked)}
-                    className="mr-2"
+                  <StatCard
+                    label="Weight"
+                    value={est ? `${est.resinWeightG.toFixed(1)} g` : '—'}
                   />
-                  <label htmlFor="showPaths">
-                    Show Toolpath <span className="text-amber-400">━━</span>
-                  </label>
                 </div>
-              </div>
-
-              <div className="mt-4">
-                <label className="block mb-1">Infill Pattern</label>
-                <select
-                  value={infillPattern}
-                  onChange={handleInfillPatternChange}
-                  className="w-full p-2 bg-gray-800 border border-gray-600 rounded"
-                >
-                  <option value="grid">Grid</option>
-                  <option value="triangular">Triangular</option>
-                  <option value="honeycomb">Honeycomb</option>
-                  <option value="concentric">Concentric</option>
-                </select>
-              </div>
+              </section>
             </div>
 
-            <div className="space-y-4 pt-4 border-t border-gray-600 mt-4">
-              <div>
-                <h4 className="font-medium mb-2">Estimated Print</h4>
-                <div className="grid grid-cols-2 gap-2 text-sm">
-                  <div>Time:</div>
-                  <div className="text-right text-blue-300">
-                    {Math.floor(printTimeTotal / 60)}h {printTimeTotal % 60}m
-                  </div>
-                  <div>Material:</div>
-                  <div className="text-right text-blue-300">
-                    {filamentWeight}g / {filamentUsage}cm³
-                  </div>
-                </div>
-              </div>
-
+            {/* Export */}
+            <div className="border-t border-slate-800 p-4">
               <button
-                onClick={handleExportGCode}
-                disabled={isProcessing}
-                className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                onClick={handleExport}
+                disabled={status !== 'ready'}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-500/20 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400 disabled:shadow-none"
               >
-                Export G-Code
+                {status === 'exporting' ? (
+                  <>
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                    Exporting…
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-4 w-4" />
+                    Export Print File
+                  </>
+                )}
               </button>
+              <p className="mt-2 text-center text-[11px] text-slate-500">
+                PNG layer stack (.zip) + manifest.json
+              </p>
             </div>
           </div>
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function StatusPill({ status }: { status: Status }) {
+  const map: Record<Status, { label: string; cls: string; dot: string }> = {
+    idle: { label: 'Idle', cls: 'text-slate-400 bg-slate-800', dot: 'bg-slate-500' },
+    slicing: { label: 'Slicing', cls: 'text-amber-300 bg-amber-500/10', dot: 'bg-amber-400 animate-pulse' },
+    ready: { label: 'Ready', cls: 'text-emerald-300 bg-emerald-500/10', dot: 'bg-emerald-400' },
+    exporting: { label: 'Exporting', cls: 'text-sky-300 bg-sky-500/10', dot: 'bg-sky-400 animate-pulse' },
+    error: { label: 'Error', cls: 'text-red-300 bg-red-500/10', dot: 'bg-red-400' },
+  };
+  const s = map[status];
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${s.cls}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${s.dot}`} />
+      {s.label}
+    </span>
+  );
+}
+
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+      {children}
+    </h3>
+  );
+}
+
+function Spec({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md bg-slate-800/60 px-1.5 py-1.5">
+      <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
+      <div className="text-[11px] font-medium text-slate-300 tabular-nums">{value}</div>
+    </div>
+  );
+}
+
+function StatCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-800/40 px-3 py-2.5">
+      <div className="text-[11px] text-slate-500">{label}</div>
+      <div className="text-sm font-semibold text-sky-300 tabular-nums">{value}</div>
+    </div>
+  );
+}
+
+function LabeledNumber({
+  label,
+  unit,
+  value,
+  step,
+  min,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  unit?: string;
+  value: number;
+  step: number;
+  min: number;
+  disabled?: boolean;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-3">
+      <span className="text-sm text-slate-300">{label}</span>
+      <div className="relative">
+        <input
+          type="number"
+          value={value}
+          step={step}
+          min={min}
+          disabled={disabled}
+          onChange={(e) => {
+            const v = parseFloat(e.target.value);
+            if (!isNaN(v)) onChange(v);
+          }}
+          className="w-28 rounded-md border border-slate-700 bg-slate-800 py-1.5 pl-2.5 pr-9 text-right text-sm text-white outline-none transition focus:border-sky-500 disabled:opacity-50 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        />
+        {unit && (
+          <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-500">
+            {unit}
+          </span>
+        )}
+      </div>
+    </label>
   );
 }

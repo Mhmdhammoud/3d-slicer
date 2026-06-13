@@ -1,0 +1,383 @@
+---
+description: 
+globs: 
+alwaysApply: true
+---
+# React + Next.js Best Practices
+
+- Use TypeScript for all components and functions
+- Add proper TSDoc comments for all functions with @param and @returns tags
+- Follow component naming conventions: PascalCase for components, camelCase for hooks and utilities
+- Create reusable and atomic components
+- Utilize Next.js App Router and Server Components where appropriate
+- Implement proper error boundaries and loading states
+- Optimize images with Next.js Image component
+- Follow accessibility (a11y) best practices
+- Implement proper SEO with metadata
+- Use React.memo, useMemo, and useCallback for performance optimization
+- **Always use async/await for asynchronous operations**
+- **Always wrap async code in try/catch blocks**
+- **Always use the centralized handleError function from @/utils for error handling**
+
+## Component Structure
+
+Organize components with clear responsibilities:
+- Pages: Route-specific components that compose other components
+- Layout: Structural components (headers, footers, etc.)
+- Features: Domain-specific components
+- UI: Reusable UI components
+- Hooks: Custom hooks with specific functionality
+
+## Apollo Client Best Practices
+
+- Create typed queries and mutations with GraphQL Code Generator
+- Implement proper error handling in GraphQL operations
+- Use Apollo Client cache effectively
+- Separate GraphQL operations into dedicated files
+
+```typescript
+/**
+ * Hook to fetch user data
+ * 
+ * @param userId - User ID to fetch data for
+ * @returns User data and loading state
+ */
+export function useUserData(userId: string): { user: User | null; loading: boolean; error?: Error } {
+  const { data, loading, error } = useQuery<GetUserQuery, GetUserQueryVariables>(
+    GET_USER_QUERY,
+    { variables: { id: userId } }
+  );
+  
+  return { user: data?.user || null, loading, error: error };
+}
+```
+
+## Shadcn/UI Implementation
+
+- Maintain consistent theming across Shadcn components
+- Create composition components for frequently used UI patterns
+- Implement proper form validation with form components
+
+```typescript
+/**
+ * Custom form dialog component
+ * 
+ * @param props - Component properties
+ * @returns Dialog component with form
+ */
+export function FormDialog({ isOpen, onClose, onSubmit }: FormDialogProps): JSX.Element {
+  return (
+    <Dialog open={isOpen} onOpenChange={onClose}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Create New Item</DialogTitle>
+        </DialogHeader>
+        {/* Form content */}
+      </DialogContent>
+    </Dialog>
+  );
+}
+```
+
+## React Hook Form
+
+- Create reusable form schemas with Zod
+- Implement typed form hooks for reuse
+- Handle form submission states properly
+
+```typescript
+/**
+ * User profile form with validation
+ * 
+ * @param props - Form properties including initial data and submission handler
+ * @returns Form component with validation
+ */
+export function UserProfileForm({ defaultValues, onSubmit }: UserProfileFormProps): JSX.Element {
+  const form = useForm<UserProfileFormValues>({
+    resolver: zodResolver(userProfileSchema),
+    defaultValues
+  });
+  
+  return (
+    <Form {...form}>
+      <form onSubmit={form.handleSubmit(onSubmit)}>
+        {/* Form fields */}
+      </form>
+    </Form>
+  );
+}
+```
+
+## Axios Implementation
+
+- Create typed API service functions
+- Implement consistent error handling
+- Use interceptors for authentication and global error handling
+
+```typescript
+/**
+ * Creates a configured Axios instance
+ * 
+ * @returns Configured Axios instance
+ */
+export function createApiClient(): AxiosInstance {
+  const client = axios.create({
+    baseURL: process.env.NEXT_PUBLIC_API_URL,
+    timeout: 10000,
+    headers: {
+      'Content-Type': 'application/json'
+    }
+  });
+  
+  client.interceptors.request.use(addAuthToken);
+  
+  // Use centralized error handling in the response interceptor
+  client.interceptors.response.use(
+    response => response,
+    error => {
+      // Use the central handleError utility
+      handleError(error, {
+        context: 'apiClient',
+        request: {
+          url: error.config?.url,
+          method: error.config?.method,
+        }
+      });
+      
+      return Promise.reject(error);
+    }
+  );
+  
+  return client;
+}
+```
+
+## Zustand State Management
+
+- Create typed stores with proper interfaces
+- Separate stores by domain/feature
+- Use selectors for optimized component rendering
+- **Centralize shared data to prevent duplicate API calls**
+- Implement data staleness checks for smart refetching
+- Use middleware for persistence and devtools
+
+```typescript
+/**
+ * Example of a Zustand store pattern that prevents duplicate data fetching
+ */
+interface DataStore<T> {
+  // State
+  data: Record<string, T>;
+  isLoading: Record<string, boolean>;
+  errors: Record<string, Error | null>;
+  lastFetched: Record<string, number>;
+  
+  // Actions
+  fetch: (id: string, forceRefresh?: boolean) => Promise<T>;
+  fetchIfNeeded: (id: string, maxAge?: number) => Promise<T>;
+  update: (id: string, updateData: Partial<T>) => Promise<T>;
+  remove: (id: string) => void;
+}
+
+/**
+ * Reusable store creation pattern
+ * 
+ * @param apiPath - Base API path for resource
+ * @returns Store hook
+ */
+export function createEntityStore<T extends { id: string }>(apiPath: string) {
+  // Implementation will vary based on your project's needs
+  // The key pattern is to normalize data and prevent duplicate fetching
+  
+  return create<DataStore<T>>((set, get) => ({
+    // Store state and actions
+  }));
+}
+```
+```
+
+
+
+## Data Fetching and Caching Strategy
+
+Implement a strategic approach to data management:
+
+- **Global Shared Data**: Use Zustand for app-wide shared data (current user, settings, etc.)
+- **Feature-Specific Data**: Use Zustand feature slices for data accessed across multiple components
+- **Route-Specific Data**: Use Apollo/React Query for route-specific data needs
+- **Apollo Cache**: Leverage for GraphQL query results with proper cache policies
+- **Centralized API Logic**: Implement shared fetching logic to prevent duplicate requests
+
+```typescript
+/**
+ * Create custom hooks that leverage your stores for data retrieval
+ * to maintain consistent patterns across components
+ */
+export function useSomeEntity(id: string, options = {}) {
+  // Implement hook that uses your Zustand store
+  // This is just a pattern example, not a specific implementation
+  // ...
+}
+```
+
+## Error Handling
+
+Consistent error handling is mandatory:
+
+- Always use async/await syntax for asynchronous operations
+- Never use Promise chains with .then() and .catch()
+- Always wrap async code in try/catch blocks
+- Use the centralized handleError utility for all error processing
+- Handle component-level errors with error boundaries
+
+```typescript
+/**
+ * Example of proper error handling pattern
+ * 
+ * @param id - Resource identifier
+ * @returns Fetched data
+ */
+async function fetchData(id: string): Promise<Data> {
+  try {
+    const response = await apiClient.get(`/resource/${id}`);
+    return response.data;
+  } catch (error) {
+    // Always use the centralized error handler
+    handleError(error, {
+      context: 'fetchData',
+      resourceId: id,
+      // Additional context to help with debugging
+    });
+    
+    // Re-throw or return a default value depending on requirements
+    throw error;
+  }
+}
+
+/**
+ * Example of component with proper error handling
+ */
+function DataComponent({ id }: { id: string }): JSX.Element {
+  const [data, setData] = useState<Data | null>(null);
+  const [error, setError] = useState<Error | null>(null);
+  
+  useEffect(() => {
+    let isMounted = true;
+    
+    async function loadData() {
+      try {
+        const result = await fetchData(id);
+        if (isMounted) setData(result);
+      } catch (error) {
+        if (isMounted) {
+          setError(error as Error);
+          // Use the centralized error handler here too
+          handleError(error, { 
+            context: 'DataComponent.loadData',
+            componentProps: { id } 
+          });
+        }
+      }
+    }
+    
+    loadData();
+    return () => { isMounted = false; };
+  }, [id]);
+  
+  if (error) return <ErrorDisplay error={error} />;
+  if (!data) return <LoadingSpinner />;
+  
+  return <div>{/* Render data */}</div>;
+}
+```
+
+## Project Configuration
+
+Enforce strict TypeScript settings in `tsconfig.json`:
+
+```json
+{
+  "compilerOptions": {
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "strictPropertyInitialization": true,
+    "noImplicitThis": true,
+    "alwaysStrict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "jsx": "preserve",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  }
+}
+```
+
+## Directory Structure
+
+Follow a feature-first approach:
+
+```
+src/
+├── app/              # Next.js App Router pages
+├── components/       # Shared components
+│   ├── ui/           # Shadcn UI components
+│   └── features/     # Feature-specific components
+├── hooks/            # Custom hooks
+├── lib/              # Utility functions
+├── api/              # API clients and services
+│   ├── axios/        # Axios configuration and services
+│   └── graphql/      # Apollo Client and GraphQL operations
+├── stores/           # Zustand stores
+├── types/            # TypeScript type definitions
+├── locales/          # i18next translation files
+└── styles/           # Global styles
+```
+
+## Performance Best Practices
+
+- Use React.memo for expensive components
+- Implement proper data fetching strategies (SSR, ISR, CSR)
+- Use dynamic imports for code splitting
+- Optimize bundle sizes with proper imports
+- Implement virtualization for long lists
+
+## Documentation Requirements
+
+All components, hooks, and utility functions must have proper TSDoc:
+
+```typescript
+/**
+ * DataTable component for displaying paginated data
+ * 
+ * @param props - Component properties
+ * @param props.data - Data to display in the table
+ * @param props.columns - Column definitions
+ * @param props.pagination - Pagination configuration
+ * @returns DataTable component
+ * 
+ * @example
+ * ```tsx
+ * <DataTable
+ *   data={users}
+ *   columns={userColumns}
+ *   pagination={{ pageSize: 10 }}
+ * />
+ * ```
+ */
+export function DataTable<T>({ data, columns, pagination }: DataTableProps<T>): JSX.Element {
+  // Implementation
+}
+```
+
+## Testing Guidelines
+
+- Write unit tests for utilities and hooks
+- Create integration tests for complex components
+- Use React Testing Library and Jest
+- Implement e2e tests with Playwright or Cypress

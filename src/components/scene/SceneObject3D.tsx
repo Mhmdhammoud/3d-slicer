@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
 import * as THREE from 'three';
 import { Html } from '@react-three/drei';
 import { SceneObjectTypes } from '@/utils/SceneRegistry';
@@ -8,6 +8,8 @@ import { ModelObject } from '@/types/ModelObject';
 import { SupportObject } from '@/types/SupportObject';
 import { ObjectType } from '@/types/SceneObject';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { useSceneStore } from '@/lib/store';
+import { buildOverhangColors } from '@/utils/overhang';
 
 // For type safety with the ref
 type MeshWithGeometry = THREE.Mesh & {
@@ -35,6 +37,11 @@ export default function SceneObject3D({
   registerObject,
   unregisterObject,
 }: SceneObject3DProps) {
+  // Global model display opacity (lets the user see inside hollow parts).
+  const modelOpacity = useSceneStore((s) => s.modelOpacity);
+  const overhangView = useSceneStore((s) => s.overhangView);
+  const overhangAngle = useSceneStore((s) => s.overhangAngle);
+
   // Ref to the rendered mesh
   const meshRef = useRef<MeshWithGeometry>(null);
 
@@ -45,6 +52,19 @@ export default function SceneObject3D({
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Overhang heat-map geometry (red where the model faces downward and needs
+  // support), recomputed when the model is rotated or the threshold changes.
+  const rx = sceneObject.rotation.x;
+  const ry = sceneObject.rotation.y;
+  const rz = sceneObject.rotation.z;
+  const overhangGeometry = useMemo(() => {
+    if (!overhangView || sceneObject.type !== ObjectType.MODEL) return null;
+    const g = (sceneObject as ModelObject).geometry || geometry;
+    if (!g) return null;
+    return buildOverhangColors(g, new THREE.Euler(rx, ry, rz), overhangAngle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overhangView, overhangAngle, geometry, rx, ry, rz, sceneObject.type]);
 
   // Register with the selection manager if provided
   useEffect(() => {
@@ -62,7 +82,18 @@ export default function SceneObject3D({
         }
       };
     }
-  }, [sceneObject.id, registerObject, unregisterObject, sceneObject.type]);
+    // `geometry` / `isLoading` are included so we re-register once the real STL
+    // mesh replaces the loading placeholder — otherwise consumers (e.g. auto
+    // support generation) keep a stale reference to the 1×1 placeholder box.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    sceneObject.id,
+    registerObject,
+    unregisterObject,
+    sceneObject.type,
+    geometry,
+    isLoading,
+  ]);
 
   // Effect to load model geometry if needed
   useEffect(() => {
@@ -261,12 +292,30 @@ export default function SceneObject3D({
                 onSelect();
               }
             }}
-            geometry={modelGeometry}
+            geometry={overhangGeometry ?? modelGeometry}
           >
             <meshStandardMaterial
-              color={isSelected ? '#88ccff' : sceneObject.material.color}
-              opacity={isPreview ? 0.5 : sceneObject.material.opacity}
-              transparent={isPreview || sceneObject.material.opacity < 1}
+              // Key flips with transparency/overhang so R3F rebuilds the
+              // material — a standard material won't switch transparent or
+              // vertexColors at runtime otherwise (this is why the opacity
+              // slider appeared to do nothing).
+              key={`${isPreview || modelOpacity < 1 ? 't' : 's'}-${
+                overhangGeometry ? 'oh' : 'n'
+              }`}
+              vertexColors={!!overhangGeometry}
+              color={
+                overhangGeometry
+                  ? '#ffffff'
+                  : isSelected
+                  ? '#88ccff'
+                  : sceneObject.material.color
+              }
+              opacity={
+                isPreview ? 0.5 : (sceneObject.material.opacity ?? 1) * modelOpacity
+              }
+              transparent={isPreview || modelOpacity < 1}
+              depthWrite={modelOpacity >= 1}
+              side={modelOpacity < 1 ? THREE.DoubleSide : THREE.FrontSide}
               roughness={sceneObject.material.roughness}
               metalness={sceneObject.material.metalness}
               emissive={isHighlighted ? '#444499' : undefined}
@@ -280,11 +329,15 @@ export default function SceneObject3D({
       case ObjectType.SUPPORT: {
         const supportObject = sceneObject as SupportObject;
 
-        // If support has generated geometry, use it
+        // If support has generated geometry, use it. The geometry is already
+        // baked in world space (generateGeometry translates it to basePoint),
+        // so the mesh itself must stay at the origin — applying the object's
+        // position here too would double-offset the support (the old bug that
+        // made supports appear scattered away from where they were placed).
         if (supportObject.geometry) {
           return (
             <mesh
-              {...commonProps}
+              position={[0, 0, 0]}
               ref={meshRef}
               onClick={(e) => {
                 e.stopPropagation();
@@ -388,11 +441,11 @@ export default function SceneObject3D({
   };
 
   // Helper to render loading indicator
-  const renderLoadingIndicator = (progress: number) => {
+  const renderLoadingIndicator = (progress?: number) => {
     return (
       <Html center>
         <div className="bg-black bg-opacity-70 text-white px-3 py-2 rounded text-sm">
-          Loading... {progress.toFixed(0)}%
+          Loading... {(progress ?? 0).toFixed(0)}%
         </div>
       </Html>
     );

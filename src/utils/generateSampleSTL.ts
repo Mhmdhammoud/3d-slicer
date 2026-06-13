@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { STLExporter } from 'three/examples/jsm/exporters/STLExporter';
+import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 import fs from 'fs';
 import path from 'path';
 

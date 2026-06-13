@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
-import Scene3D from '@/components/scene/Scene3D';
+import { useState, useEffect } from 'react';
 import ObjectManagementScene from '@/components/scene/ObjectManagementScene';
 import Sidebar from '@/components/ui/Sidebar';
 import Toolbar from '@/components/ui/Toolbar';
@@ -10,16 +9,29 @@ import { Model3D, PrintSettings } from '@/types';
 import { defaultPrintSettings, loadSTL } from '@/utils/modelUtils';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { SceneRegistry } from '@/utils/SceneRegistry';
 import { ModelObject } from '@/types/ModelObject';
 import { ObjectType } from '@/types/SceneObject';
+import { useSceneStore } from '@/lib/store';
+import {
+  buildProjectFile,
+  parseProjectFile,
+  savedModelToObject,
+} from '@/utils/projectIO';
+
+/**
+ * Reduce a geometry to a position-only, non-indexed BufferGeometry so meshes
+ * with differing attributes/index can be merged for slicing.
+ */
+function toPositionOnly(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const src = geo.index ? geo.toNonIndexed() : geo;
+  const out = new THREE.BufferGeometry();
+  const pos = src.getAttribute('position');
+  if (pos) out.setAttribute('position', pos.clone());
+  return out;
+}
 
 export default function Home() {
   const [models, setModels] = useState<Model3D[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
-  const [transformMode, setTransformMode] = useState<
-    'translate' | 'rotate' | 'scale'
-  >('translate');
   const [printSettings, setPrintSettings] =
     useState<PrintSettings>(defaultPrintSettings);
   const [showSupports, setShowSupports] = useState(true);
@@ -27,51 +39,137 @@ export default function Home() {
   const [previewGeometry, setPreviewGeometry] =
     useState<THREE.BufferGeometry | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [useAdvancedScene, setUseAdvancedScene] = useState(false);
-  const sceneRegistryRef = useRef<SceneRegistry | null>(null);
 
-  // Effect to update the advanced scene when models change
+  // Get data from the store
+  const {
+    selectedModelId,
+    sceneRegistry,
+    drainHoles,
+    modelOpacity,
+    supportDensity,
+    setModelOpacity,
+    setSupportDensity,
+    addDrainHole,
+    clearDrainHoles,
+  } = useSceneStore();
+
+  // Save the whole scene (models + their geometry + settings) to a JSON file.
+  const handleSaveProject = () => {
+    if (!sceneRegistry) return;
+    const project = buildProjectFile(sceneRegistry, {
+      drainHoles,
+      modelOpacity,
+      supportDensity,
+    });
+    const blob = new Blob([JSON.stringify(project)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `resin-project-${new Date()
+      .toISOString()
+      .slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Load a previously saved project, replacing the current scene.
+  const handleLoadProject = async (file: File) => {
+    if (!sceneRegistry) return;
+    try {
+      const project = parseProjectFile(await file.text());
+      sceneRegistry.clear();
+      project.models.forEach((sm) =>
+        sceneRegistry.addObject(savedModelToObject(sm))
+      );
+      clearDrainHoles();
+      project.drainHoles.forEach((h) =>
+        addDrainHole(h.x, h.y, h.z, h.nx ?? 0, h.ny ?? 1, h.nz ?? 0)
+      );
+      setModelOpacity(project.modelOpacity);
+      setSupportDensity(project.supportDensity);
+    } catch (err) {
+      console.error('Failed to load project:', err);
+      alert(
+        err instanceof Error ? err.message : 'Failed to load project file.'
+      );
+    }
+  };
+
+  // Effect to update models when scene registry changes
   useEffect(() => {
-    if (useAdvancedScene && sceneRegistryRef.current) {
-      // Clear existing objects in registry
-      const existingIds = sceneRegistryRef.current
-        .getAllObjects()
-        .map((obj) => obj.id);
-      existingIds.forEach((id) => sceneRegistryRef.current?.removeObject(id));
+    if (!sceneRegistry) return;
 
-      // Add all current models to registry
-      models.forEach((model) => {
-        // Create a new ModelObject (advanced scene object type)
-        const modelObject = new ModelObject({
-          id: model.id,
-          name: model.name,
-          url: model.url,
-          position: new THREE.Vector3(...model.position),
-          rotation: new THREE.Euler(...model.rotation),
-          scale: new THREE.Vector3(...model.scale),
+    // Setup listeners to keep models in sync
+    const handleSceneChange = () => {
+      // Convert objects from registry to Model3D format
+      const sceneModels = sceneRegistry.getObjectsByType(ObjectType.MODEL);
+
+      if (sceneModels.length > 0) {
+        const convertedModels: Model3D[] = sceneModels.map((obj) => {
+          // Cast to ModelObject to get URL
+          const modelObj = obj as ModelObject;
+
+          // Convert ModelObject to Model3D
+          return {
+            id: obj.id,
+            name: obj.name,
+            url: modelObj.url || '',
+            position: [obj.position.x, obj.position.y, obj.position.z] as [
+              number,
+              number,
+              number
+            ],
+            rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z] as [
+              number,
+              number,
+              number
+            ],
+            scale: [obj.scale.x, obj.scale.y, obj.scale.z] as [
+              number,
+              number,
+              number
+            ],
+          };
         });
 
-        // Add to registry
-        sceneRegistryRef.current?.addObject(modelObject);
-      });
-
-      // Set selection
-      if (selectedModelId) {
-        sceneRegistryRef.current.selectObject(selectedModelId);
+        // Only update if there are actual changes
+        if (JSON.stringify(convertedModels) !== JSON.stringify(models)) {
+          setModels(convertedModels);
+        }
       }
-    }
-  }, [models, selectedModelId, useAdvancedScene]);
+    };
+
+    // Register event listeners
+    sceneRegistry.addEventListener('add', handleSceneChange);
+    sceneRegistry.addEventListener('remove', handleSceneChange);
+    sceneRegistry.addEventListener('update', handleSceneChange);
+
+    // Initial sync
+    handleSceneChange();
+
+    // Cleanup on unmount
+    return () => {
+      sceneRegistry.removeEventListener('add', handleSceneChange);
+      sceneRegistry.removeEventListener('remove', handleSceneChange);
+      sceneRegistry.removeEventListener('update', handleSceneChange);
+    };
+  }, [sceneRegistry, models]);
 
   const handleSelectModel = (id: string) => {
-    setSelectedModelId(id === selectedModelId ? null : id);
+    // Use the store's setSelectedModelId function
+    useSceneStore
+      .getState()
+      .setSelectedModelId(id === selectedModelId ? null : id);
   };
 
   const handleAddModel = (model: Model3D) => {
     // Add to the standard model collection
     setModels([...models, model]);
 
-    // If advanced scene is active, also add to the registry
-    if (useAdvancedScene && sceneRegistryRef.current) {
+    // If scene registry exists, also add to it
+    if (sceneRegistry) {
       // Create a new ModelObject
       const modelObject = new ModelObject({
         id: model.id,
@@ -83,7 +181,7 @@ export default function Home() {
       });
 
       // Add to registry
-      sceneRegistryRef.current.addObject(modelObject);
+      sceneRegistry.addObject(modelObject);
     }
   };
 
@@ -91,67 +189,9 @@ export default function Home() {
     // Remove from standard model collection
     setModels(models.filter((model) => model.id !== id));
 
-    // Clear selection if needed
-    if (selectedModelId === id) {
-      setSelectedModelId(null);
-    }
-
-    // If advanced scene is active, also remove from registry
-    if (useAdvancedScene && sceneRegistryRef.current) {
-      sceneRegistryRef.current.removeObject(id);
-    }
-  };
-
-  const handleDuplicate = () => {
-    if (selectedModelId) {
-      const modelToDuplicate = models.find(
-        (model) => model.id === selectedModelId
-      );
-      if (modelToDuplicate) {
-        const duplicatedModel = {
-          ...modelToDuplicate,
-          id: `${modelToDuplicate.id}-copy-${Date.now()}`,
-          position: [
-            modelToDuplicate.position[0] + 1,
-            modelToDuplicate.position[1],
-            modelToDuplicate.position[2],
-          ] as [number, number, number],
-        };
-        setModels([...models, duplicatedModel]);
-      }
-    }
-  };
-
-  const handleCenter = () => {
-    if (selectedModelId) {
-      // Find the selected model
-      const modelToCenter = models.find(
-        (model) => model.id === selectedModelId
-      );
-
-      if (modelToCenter) {
-        // Center the model on the platform (x=0, z=0)
-        setModels(
-          models.map((model) =>
-            model.id === selectedModelId
-              ? { ...model, position: [0, 0, 0] }
-              : model
-          )
-        );
-      }
-    }
-  };
-
-  const handleLayFlat = () => {
-    if (selectedModelId) {
-      // Reset the rotation to lay the model flat on the platform
-      setModels(
-        models.map((model) =>
-          model.id === selectedModelId
-            ? { ...model, rotation: [0, 0, 0] }
-            : model
-        )
-      );
+    // If scene registry exists, also remove from it
+    if (sceneRegistry) {
+      sceneRegistry.removeObject(id);
     }
   };
 
@@ -211,13 +251,31 @@ export default function Home() {
           }
         }
 
-        // If we have geometries, merge them
+        // Include placed supports so they are sliced (and printed) too.
+        // Support geometry is already in world space.
+        if (sceneRegistry) {
+          const supportObjects = sceneRegistry.getObjectsByType(
+            ObjectType.SUPPORT
+          ) as Array<{ geometry: THREE.BufferGeometry | null }>;
+          for (const support of supportObjects) {
+            if (support.geometry) {
+              allModelGeometries.push(support.geometry);
+            }
+          }
+        }
+
+        // If we have geometries, merge them. The slicer only needs vertex
+        // positions, so normalize every geometry to a position-only,
+        // non-indexed form first — this lets STL meshes (position+normal) and
+        // support cylinders (position+normal+uv, indexed) merge without an
+        // attribute mismatch.
         if (allModelGeometries.length > 0) {
           console.log(
-            `Merging ${allModelGeometries.length} models for slicing`
+            `Merging ${allModelGeometries.length} geometries for slicing`
           );
 
-          const mergedGeometry = mergeGeometries(allModelGeometries);
+          const positionOnly = allModelGeometries.map(toPositionOnly);
+          const mergedGeometry = mergeGeometries(positionOnly);
 
           if (!mergedGeometry) {
             throw new Error('Failed to merge model geometries');
@@ -239,65 +297,6 @@ export default function Home() {
     }
   };
 
-  const handleToggleSceneMode = () => {
-    setUseAdvancedScene(!useAdvancedScene);
-  };
-
-  const handleSceneChange = (registry: SceneRegistry) => {
-    // Store reference to the registry
-    sceneRegistryRef.current = registry;
-
-    // Handle changes from the advanced scene
-    console.log('Scene registry updated');
-
-    // Convert objects from registry back to Model3D format
-    // and update the models state
-    const advancedSceneModels = registry.getObjectsByType(ObjectType.MODEL);
-
-    if (advancedSceneModels.length > 0) {
-      const convertedModels: Model3D[] = advancedSceneModels.map((obj) => {
-        // Cast to ModelObject to get URL
-        const modelObj = obj as ModelObject;
-
-        // Convert ModelObject to Model3D
-        return {
-          id: obj.id,
-          name: obj.name,
-          url: modelObj.url || '',
-          position: [obj.position.x, obj.position.y, obj.position.z] as [
-            number,
-            number,
-            number
-          ],
-          rotation: [obj.rotation.x, obj.rotation.y, obj.rotation.z] as [
-            number,
-            number,
-            number
-          ],
-          scale: [obj.scale.x, obj.scale.y, obj.scale.z] as [
-            number,
-            number,
-            number
-          ],
-        };
-      });
-
-      // Only update if there are actual changes
-      if (JSON.stringify(convertedModels) !== JSON.stringify(models)) {
-        setModels(convertedModels);
-      }
-    }
-  };
-
-  const handleSelectionChange = (selectedIds: string[]) => {
-    // Update selection state when using advanced scene
-    if (selectedIds.length > 0) {
-      setSelectedModelId(selectedIds[0]);
-    } else {
-      setSelectedModelId(null);
-    }
-  };
-
   return (
     <main className="flex flex-col h-screen">
       <div className="flex-grow flex">
@@ -313,44 +312,21 @@ export default function Home() {
           onToggleSupports={setShowSupports}
           onPrint={handlePrint}
           isProcessing={isProcessing}
+          onSaveProject={handleSaveProject}
+          onLoadProject={handleLoadProject}
         />
 
         <div className="flex-1 flex flex-col">
-          <Toolbar
-            selectedModelId={selectedModelId}
-            transformMode={transformMode}
-            onChangeTransformMode={setTransformMode}
-            onDuplicate={handleDuplicate}
-            onCenter={handleCenter}
-            onLayFlat={handleLayFlat}
-            useAdvancedScene={useAdvancedScene}
-            onToggleSceneMode={handleToggleSceneMode}
-          />
+          <Toolbar />
 
           <div className="flex-1 bg-black">
-            {!useAdvancedScene ? (
-              <Scene3D
-                models={models}
-                onModelUpdate={setModels}
-                showSupports={showSupports}
-                printSettings={printSettings}
-                transformMode={transformMode}
-                selectedModelId={selectedModelId}
-                onSelectModel={handleSelectModel}
-                onCenter={handleCenter}
-                onLayFlat={handleLayFlat}
-              />
-            ) : (
-              <ObjectManagementScene
-                initialBuildPlateSize={{
-                  width: printSettings.bedWidth,
-                  depth: printSettings.bedDepth,
-                  height: 200,
-                }}
-                onSceneChange={handleSceneChange}
-                onSelectionChange={handleSelectionChange}
-              />
-            )}
+            <ObjectManagementScene
+              initialBuildPlateSize={{
+                width: printSettings.bedWidth,
+                depth: printSettings.bedDepth,
+                height: 200,
+              }}
+            />
           </div>
         </div>
       </div>
@@ -358,7 +334,8 @@ export default function Home() {
       {showSlicePreview && previewGeometry && (
         <SlicePreview
           geometry={previewGeometry}
-          printSettings={printSettings}
+          initialLayerHeight={printSettings.layerHeight}
+          drainHoles={drainHoles}
           onClose={() => setShowSlicePreview(false)}
         />
       )}

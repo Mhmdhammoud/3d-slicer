@@ -71,6 +71,10 @@ export class SceneRegistry {
   }> = [];
   private historyIndex: number = -1;
   private maxHistoryLength: number = 100;
+  // While true, mutations don't record new history entries. Used so that the
+  // add/remove/update calls performed *by* undo()/redo() (and clear()) don't
+  // push fresh entries and corrupt the stack.
+  private suppressHistory: boolean = false;
 
   constructor(buildPlateSize: {
     width: number;
@@ -432,6 +436,9 @@ export class SceneRegistry {
     before: SerializedSceneObject[],
     after?: SerializedSceneObject[]
   ): void {
+    // Skip while undo/redo/clear are replaying mutations.
+    if (this.suppressHistory) return;
+
     // Remove any future history entries if we're in the middle of the stack
     if (this.historyIndex < this.history.length - 1) {
       this.history = this.history.slice(0, this.historyIndex + 1);
@@ -461,6 +468,8 @@ export class SceneRegistry {
     if (this.historyIndex < 0) return false;
 
     const entry = this.history[this.historyIndex];
+    this.suppressHistory = true;
+    try {
 
     switch (entry.action) {
       case 'add':
@@ -520,11 +529,17 @@ export class SceneRegistry {
                 Object.assign(object, SceneObject.fromJSON(prevState));
                 break;
             }
+            // Re-emit so subscribers (the scene) re-render with the restored
+            // transform — Object.assign alone fires no event.
+            this.emitEvent('update', [id], [object]);
           }
         });
         break;
     }
 
+    } finally {
+      this.suppressHistory = false;
+    }
     this.historyIndex--;
     return true;
   }
@@ -537,6 +552,8 @@ export class SceneRegistry {
 
     this.historyIndex++;
     const entry = this.history[this.historyIndex];
+    this.suppressHistory = true;
+    try {
 
     switch (entry.action) {
       case 'add':
@@ -597,13 +614,34 @@ export class SceneRegistry {
                   Object.assign(object, SceneObject.fromJSON(newState));
                   break;
               }
+              this.emitEvent('update', [id], [object]);
             }
           });
         }
         break;
     }
 
+    } finally {
+      this.suppressHistory = false;
+    }
     return true;
+  }
+
+  /** Whether there is an operation to undo / redo (for UI button state). */
+  canUndo(): boolean {
+    return this.historyIndex >= 0;
+  }
+  canRedo(): boolean {
+    return this.historyIndex < this.history.length - 1;
+  }
+
+  /** Remove every object and reset the undo history (used on project load). */
+  clear(): void {
+    this.suppressHistory = true;
+    Array.from(this.objects.keys()).forEach((id) => this.removeObject(id));
+    this.suppressHistory = false;
+    this.history = [];
+    this.historyIndex = -1;
   }
 
   /**

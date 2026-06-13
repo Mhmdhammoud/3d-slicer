@@ -10,6 +10,7 @@ import {
   SceneObjectTypes,
 } from '@/utils/SceneRegistry';
 import { SceneObject } from '@/types/SceneObject';
+import { useSceneStore } from '@/lib/store';
 
 // Type for transformation mode
 export type TransformMode = 'translate' | 'rotate' | 'scale';
@@ -36,8 +37,19 @@ export default function ObjectSelectionManager({
   // Access Three.js scene
   const { scene } = useThree();
 
+  // Access the store state
+  const storeTransformMode = useSceneStore((state) => state.transformMode);
+
+  // Use store transform mode if available, otherwise use the prop
+  const activeTransformMode = storeTransformMode || transformMode;
+
   // Ref for transform controls
   const transformControlsRef = useRef<any>(null);
+
+  // Track scale at the start of a drag so we can keep scaling uniform
+  // (ChituBox-style: dragging any handle scales all axes proportionally).
+  const scaleStartRef = useRef<THREE.Vector3 | null>(null);
+  const isDraggingRef = useRef(false);
 
   // State for active target (main selected object)
   const [activeTarget, setActiveTarget] = useState<THREE.Object3D | null>(null);
@@ -55,15 +67,15 @@ export default function ObjectSelectionManager({
     multiSelectEnabled.current = enableMultiSelect;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Use only Control key (not Meta/Command key)
-      if (e.ctrlKey) {
+      // Accept Ctrl (Win/Linux) or ⌘ Cmd/Meta (macOS — where Ctrl+click is a
+      // right-click and can't be used for multi-select).
+      if (e.ctrlKey || e.metaKey) {
         document.body.classList.add('multi-select-active');
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      // Use only Control key (not Meta/Command key)
-      if (!e.ctrlKey) {
+      if (!e.ctrlKey && !e.metaKey) {
         document.body.classList.remove('multi-select-active');
       }
     };
@@ -76,6 +88,108 @@ export default function ObjectSelectionManager({
       window.removeEventListener('keyup', handleKeyUp);
     };
   }, [enableMultiSelect]);
+
+  // Add keyboard controls for transforming objects
+  useEffect(() => {
+    if (!activeTarget) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!activeTarget) return;
+
+      // Define the movement/rotation/scale amount
+      const moveAmount = 1; // Larger amount for the advanced scene scale
+      const rotateAmount = Math.PI / 36; // 5 degrees
+      const scaleAmount = 0.05;
+
+      // Only process if not typing in an input field
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+
+      // Position adjustments
+      if (activeTransformMode === 'translate') {
+        switch (e.key) {
+          case 'ArrowLeft': // X-axis negative
+            activeTarget.position.x -= moveAmount;
+            break;
+          case 'ArrowRight': // X-axis positive
+            activeTarget.position.x += moveAmount;
+            break;
+          case 'ArrowUp': // Y-axis positive
+            activeTarget.position.y += moveAmount;
+            break;
+          case 'ArrowDown': // Y-axis negative
+            activeTarget.position.y -= moveAmount;
+            break;
+          case ',': // Z-axis negative
+            activeTarget.position.z -= moveAmount;
+            break;
+          case '.': // Z-axis positive
+            activeTarget.position.z += moveAmount;
+            break;
+        }
+      }
+
+      // Rotation adjustments
+      else if (activeTransformMode === 'rotate') {
+        switch (e.key) {
+          case 'ArrowLeft': // Rotate around Y-axis negative
+            activeTarget.rotateY(-rotateAmount);
+            break;
+          case 'ArrowRight': // Rotate around Y-axis positive
+            activeTarget.rotateY(rotateAmount);
+            break;
+          case 'ArrowUp': // Rotate around X-axis negative
+            activeTarget.rotateX(-rotateAmount);
+            break;
+          case 'ArrowDown': // Rotate around X-axis positive
+            activeTarget.rotateX(rotateAmount);
+            break;
+          case ',': // Rotate around Z-axis negative
+            activeTarget.rotateZ(-rotateAmount);
+            break;
+          case '.': // Rotate around Z-axis positive
+            activeTarget.rotateZ(rotateAmount);
+            break;
+        }
+      }
+
+      // Scale adjustments — always uniform (X, Y and Z scale together).
+      else if (activeTransformMode === 'scale') {
+        let delta = 0;
+        switch (e.key) {
+          case 'ArrowUp':
+          case 'ArrowRight':
+          case '=':
+          case '+': // Scale up
+            delta = scaleAmount;
+            break;
+          case 'ArrowDown':
+          case 'ArrowLeft':
+          case '-': // Scale down
+            delta = -scaleAmount;
+            break;
+        }
+        if (delta !== 0) {
+          const current = activeTarget.scale.x || 1;
+          const next = Math.max(0.1, current + delta);
+          // multiplyScalar keeps all three axes proportional
+          activeTarget.scale.multiplyScalar(next / current);
+        }
+      }
+
+      // Apply transforms after key interactions
+      handleTransformChange();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeTarget, activeTransformMode]);
 
   // Initialization effect
   useEffect(() => {
@@ -151,8 +265,8 @@ export default function ObjectSelectionManager({
     const controls = transformControlsRef.current;
     if (!controls) return;
 
-    controls.setMode(transformMode);
-  }, [transformMode]);
+    controls.setMode(activeTransformMode);
+  }, [activeTransformMode]);
 
   // Register a Three.js object with its corresponding SceneObject ID
   const registerObject = (id: string, object: THREE.Object3D) => {
@@ -180,6 +294,51 @@ export default function ObjectSelectionManager({
     if (activeTarget && renderedObjects[id] === activeTarget) {
       setActiveTarget(null);
     }
+  };
+
+  // While dragging the scale gizmo, force uniform scaling: whichever handle is
+  // dragged, apply its ratio (relative to the scale at drag-start) to all axes.
+  const enforceUniformScale = () => {
+    if (
+      activeTransformMode !== 'scale' ||
+      !isDraggingRef.current ||
+      !scaleStartRef.current ||
+      !activeTarget
+    ) {
+      return;
+    }
+    const start = scaleStartRef.current;
+    const s = activeTarget.scale;
+    const dev = (r: number) => Math.abs(r - 1);
+    const rx = start.x ? s.x / start.x : 1;
+    const ry = start.y ? s.y / start.y : 1;
+    const rz = start.z ? s.z / start.z : 1;
+    // Use the axis that moved the most — that's the handle being dragged.
+    let ratio = rx;
+    if (dev(ry) > dev(ratio)) ratio = ry;
+    if (dev(rz) > dev(ratio)) ratio = rz;
+    ratio = Math.max(0.01, ratio);
+    s.set(start.x * ratio, start.y * ratio, start.z * ratio);
+  };
+
+  // Called continuously while the gizmo moves the object.
+  const handleObjectChange = () => {
+    enforceUniformScale();
+    handleTransformChange();
+  };
+
+  // Record the starting scale when a gizmo drag begins.
+  const handleDragStart = () => {
+    isDraggingRef.current = true;
+    if (activeTarget) scaleStartRef.current = activeTarget.scale.clone();
+  };
+
+  // Finalize after a drag ends.
+  const handleDragEnd = () => {
+    enforceUniformScale();
+    handleTransformChange();
+    isDraggingRef.current = false;
+    scaleStartRef.current = null;
   };
 
   // Handle transform changes (position, rotation, scale)
@@ -230,13 +389,14 @@ export default function ObjectSelectionManager({
   return (
     <TransformControls
       ref={transformControlsRef}
-      mode={transformMode}
+      mode={activeTransformMode}
       size={0.75} // Size of the gizmo
       showX={true}
       showY={true}
       showZ={true}
-      onMouseUp={handleTransformChange} // Save state when finished dragging
-      onObjectChange={handleTransformChange} // Update continuously during transform
+      onMouseDown={handleDragStart} // Capture scale at drag start
+      onMouseUp={handleDragEnd} // Save state when finished dragging
+      onObjectChange={handleObjectChange} // Update continuously during transform
     />
   );
 }
@@ -285,10 +445,11 @@ export function withSelectable(
 
       // Handle selection in the registry
       if (sceneObjectId) {
-        // Use only Ctrl key for multi-select (not Command/Meta key)
+        // Ctrl (Win/Linux) or ⌘ Cmd/Meta (macOS) toggles multi-select.
         const multiSelect =
           document.body.classList.contains('multi-select-active') ||
-          (event.ctrlKey !== undefined ? event.ctrlKey : false);
+          event.ctrlKey === true ||
+          event.metaKey === true;
 
         registry.selectObject(sceneObjectId, multiSelect);
       }

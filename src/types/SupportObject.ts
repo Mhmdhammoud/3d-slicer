@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries as mergeBufferGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   SceneObject,
   ObjectType,
@@ -147,111 +148,38 @@ export class SupportObject extends SceneObject {
       .subVectors(this.contactPoint, this.basePoint)
       .normalize();
 
-    const segments = 16; // Higher number for smoother cylinder
+    // Build a proper resin support: a flared foot on the plate, a thin body,
+    // and a tapered needle tip that narrows to a fine point on the model — the
+    // classic ChituBox/Lychee anatomy (vs the old single bare cylinder).
+    const bodyR = Math.max(this.diameter / 2, 0.05);
+    const tipR = Math.max(this.tipDiameter / 2, 0.02);
+    // Skate gets a broad, flat foot for stronger plate adhesion.
+    const footR = this.style === SupportStyle.SKATE ? bodyR * 4 : bodyR * 2.5;
+    // Conical body is fatter at the base and tapers toward the tip.
+    const bodyBottomR =
+      this.style === SupportStyle.CONICAL ? bodyR * 1.6 : bodyR;
 
-    switch (this.style) {
-      case SupportStyle.CONICAL: {
-        // Conical support with a wider base and narrow tip
-        this.geometry = new THREE.CylinderGeometry(
-          this.tipDiameter / 2, // Top radius (tip)
-          this.diameter / 2, // Bottom radius (base)
-          height, // Height
-          segments, // Radial segments
-          1, // Height segments
-          false // Open-ended
-        );
-        break;
-      }
+    const parts =
+      this.style === SupportStyle.TREE
+        ? this.buildTreeParts(height, bodyR, tipR, footR)
+        : this.buildPillarParts(height, bodyR, bodyBottomR, tipR, footR);
 
-      case SupportStyle.TREE: {
-        // Create the main trunk
-        const trunkGeometry = new THREE.CylinderGeometry(
-          this.tipDiameter / 2, // Top radius
-          this.diameter / 2, // Bottom radius
-          height * 0.8, // Height (80% of total)
-          segments,
-          1
-        );
-
-        // Create branches
-        const branchCount = 2;
-        const branchGeometries: THREE.BufferGeometry[] = [];
-
-        for (let i = 0; i < branchCount; i++) {
-          const branchGeometry = new THREE.CylinderGeometry(
-            this.tipDiameter / 2, // Top radius
-            this.tipDiameter / 2 + 0.05, // Slightly wider at the base
-            height * 0.3, // Branch length
-            segments,
-            1
-          );
-
-          // Rotate branch to point toward the contact point
-          const angle = Math.PI / 4; // 45 degrees
-          const branchMatrix = new THREE.Matrix4().makeRotationX(angle);
-          branchGeometry.applyMatrix4(branchMatrix);
-
-          // Position branch at top of trunk, rotated around Y axis
-          const rotationY = (i * Math.PI * 2) / branchCount;
-          const rotMatrix = new THREE.Matrix4().makeRotationY(rotationY);
-          branchGeometry.applyMatrix4(rotMatrix);
-
-          // Position branches correctly
-          branchGeometry.translate(0, height * 0.8, 0);
-
-          branchGeometries.push(branchGeometry);
-        }
-
-        // Merge the trunk with branches
-        this.geometry = this.mergeGeometries([
-          trunkGeometry,
-          ...branchGeometries,
-        ]);
-        break;
-      }
-
-      case SupportStyle.SKATE: {
-        // Create the main pillar
-        const pillarGeometry = new THREE.CylinderGeometry(
-          this.tipDiameter / 2, // Top radius
-          this.diameter / 3, // Middle radius
-          height * 0.95, // Slightly shorter than full height
-          segments
-        );
-
-        // Create the foot
-        const footGeometry = new THREE.CylinderGeometry(
-          this.diameter / 3, // Top radius (matching pillar bottom)
-          this.diameter / 2, // Bottom radius (wider foot)
-          height * 0.05, // Short foot
-          segments
-        );
-
-        // Position pillar and foot correctly relative to each other
-        pillarGeometry.translate(0, height * 0.475, 0);
-        footGeometry.translate(0, height * 0.025, 0);
-
-        // Merge the pillar and foot
-        this.geometry = this.mergeGeometries([pillarGeometry, footGeometry]);
-        break;
-      }
-
-      case SupportStyle.STANDARD:
-      default: {
-        // Simple cylinder support
-        this.geometry = new THREE.CylinderGeometry(
-          this.diameter / 2, // Consistent diameter
-          this.diameter / 2,
-          height,
-          segments
-        );
-        break;
-      }
-    }
+    this.geometry = this.mergeGeometries(parts);
 
     // Apply transformation to position the support
     if (this.geometry) {
-      // First, rotate the cylinder to align with our direction vector
+      // Base the geometry at local y = 0 first. The primitives above are built
+      // centered on their midpoint (spanning -h/2..h/2), so without this the
+      // bottom half would sink below the build plate and the tip would only
+      // reach half the intended height. Shifting so the lowest point sits at 0
+      // means the base lands exactly on basePoint and the tip on contactPoint.
+      this.geometry.computeBoundingBox();
+      const minY = this.geometry.boundingBox?.min.y ?? 0;
+      if (minY !== 0) {
+        this.geometry.translate(0, -minY, 0);
+      }
+
+      // Next, rotate the cylinder to align with our direction vector
       // In three.js, cylinders are along the y-axis by default
       if (direction.x !== 0 || direction.z !== 0) {
         const yAxis = new THREE.Vector3(0, 1, 0);
@@ -277,43 +205,172 @@ export class SupportObject extends SceneObject {
 
       // Update the bounding box
       this.updateBoundingBox();
-
-      console.log('Support geometry created successfully', {
-        boundingBox: {
-          min: this.boundingBox.min.toArray(),
-          max: this.boundingBox.max.toArray(),
-        },
-        connecting: {
-          from: this.basePoint.toArray(),
-          to: this.contactPoint.toArray(),
-        },
-      });
-    } else {
-      console.error('Failed to create support geometry');
     }
 
     return this;
   }
 
   /**
-   * Merges multiple buffer geometries into one
+   * Build the three stacked parts of a resin support, based at local y = 0:
+   * a flared foot (plate adhesion), a thin body, and a tapered needle tip
+   * (fine model contact). Returned parts span y = 0 .. height.
+   */
+  private buildPillarParts(
+    height: number,
+    bodyTopR: number,
+    bodyBottomR: number,
+    tipR: number,
+    footR: number
+  ): THREE.BufferGeometry[] {
+    const segments = 12;
+    let footH = Math.min(height * 0.12, Math.max(footR * 1.5, 1));
+    let tipH = Math.min(height * 0.3, Math.max(bodyTopR * 8, 2));
+    let bodyH = height - footH - tipH;
+    if (bodyH < height * 0.1) {
+      // Very short support — rebalance so all three parts still fit.
+      footH = height * 0.2;
+      tipH = height * 0.35;
+      bodyH = height - footH - tipH;
+    }
+
+    // Foot: wide at the plate, narrowing up to the body.
+    const foot = new THREE.CylinderGeometry(
+      bodyBottomR,
+      footR,
+      footH,
+      segments
+    );
+    foot.translate(0, footH / 2, 0);
+
+    // Body: the main pillar.
+    const body = new THREE.CylinderGeometry(
+      bodyTopR,
+      bodyBottomR,
+      bodyH,
+      segments
+    );
+    body.translate(0, footH + bodyH / 2, 0);
+
+    // Tip: a long, sharp cone tapering from the body down to a fine point that
+    // only kisses the model surface (small contact = minimal scarring, easy to
+    // snap off). No ball on top — that used to poke into the part.
+    const tip = new THREE.CylinderGeometry(
+      tipR * 0.4,
+      bodyTopR,
+      tipH,
+      segments
+    );
+    tip.translate(0, footH + bodyH + tipH / 2, 0);
+
+    return [foot, body, tip];
+  }
+
+  /**
+   * "Tree" support: a short trunk (foot + body) that splits into several
+   * tapered branches converging up to the model contact, each ending in a
+   * contact ball. The branches actually reach the contact height (the old
+   * version left them dangling in mid-air).
+   */
+  private buildTreeParts(
+    height: number,
+    bodyR: number,
+    tipR: number,
+    footR: number
+  ): THREE.BufferGeometry[] {
+    const segments = 12;
+    const footH = Math.min(height * 0.12, Math.max(footR * 1.5, 1));
+    const trunkTop = height * 0.6;
+    const bodyH = Math.max(trunkTop - footH, height * 0.05);
+
+    const foot = new THREE.CylinderGeometry(bodyR, footR, footH, segments);
+    foot.translate(0, footH / 2, 0);
+
+    const body = new THREE.CylinderGeometry(bodyR, bodyR, bodyH, segments);
+    body.translate(0, footH + bodyH / 2, 0);
+
+    const parts: THREE.BufferGeometry[] = [foot, body];
+
+    const count = 3;
+    const tilt = Math.PI / 7; // ~26° from vertical
+    const branchLen = (height - trunkTop) / Math.cos(tilt);
+    for (let i = 0; i < count; i++) {
+      const yRot = (i * Math.PI * 2) / count;
+      const tiltM = new THREE.Matrix4().makeRotationX(tilt);
+      const spinM = new THREE.Matrix4().makeRotationY(yRot);
+      const lift = new THREE.Matrix4().makeTranslation(0, trunkTop, 0);
+
+      // Branch tapers to a fine point at the model (no ball — it must only
+      // touch the surface, never poke into the part).
+      const branch = new THREE.CylinderGeometry(
+        tipR * 0.4,
+        bodyR * 0.7,
+        branchLen,
+        8
+      );
+      branch.translate(0, branchLen / 2, 0);
+      branch.applyMatrix4(tiltM);
+      branch.applyMatrix4(spinM);
+      branch.applyMatrix4(lift);
+      parts.push(branch);
+    }
+
+    return parts;
+  }
+
+  /**
+   * Merges multiple buffer geometries into one. Tree/skate supports are built
+   * from several primitives (trunk + branches, pillar + foot); this must
+   * actually combine them — the old stub returned only the first part, so those
+   * styles rendered as a bare trunk/pillar and looked "broken".
    */
   private mergeGeometries(
     geometries: THREE.BufferGeometry[]
   ): THREE.BufferGeometry {
-    // If only one geometry, return it directly
     if (geometries.length === 1) return geometries[0];
 
-    // For proper implementation, use BufferGeometryUtils.mergeBufferGeometries
-    // Since we don't have direct access to it here, we'll create a placeholder implementation
+    // Normalize attributes so the merge can't fail on a mismatch: every part is
+    // a non-indexed, position+normal cylinder, but be defensive.
+    const normalized = geometries.map((g) => {
+      const geo = g.index ? g.toNonIndexed() : g;
+      if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+      return geo;
+    });
 
-    // Clone the first geometry as the base
-    const result = geometries[0].clone();
+    const merged = mergeBufferGeometries(normalized, false);
+    // Fallback to the first part if the merge somehow fails.
+    return merged ?? geometries[0];
+  }
 
-    // For a complete implementation, this would properly merge all the geometries
-    // For now, we're using a basic approach that doesn't actually merge the buffer data
+  /**
+   * Clone as a SupportObject (base clone would drop the subclass and its
+   * generated geometry).
+   */
+  clone(withNewId: boolean = true): SupportObject {
+    const cloned = new SupportObject({
+      id: withNewId ? undefined : this.id,
+      name: `${this.name} (Copy)`,
+      material: { ...this.material },
+      contactPoint: this.contactPoint.clone(),
+      basePoint: this.basePoint.clone(),
+      diameter: this.diameter,
+      tipDiameter: this.tipDiameter,
+      style: this.style,
+      contactDepth: this.contactDepth,
+    });
+    cloned.visible = this.visible;
+    cloned.locked = this.locked;
+    return cloned;
+  }
 
-    return result;
+  /**
+   * Replace the generated geometry with a pre-built mesh (e.g. a cross-brace
+   * cage that connects many pillars). The object then renders/slices this
+   * geometry directly instead of a single pillar.
+   */
+  setRawGeometry(geo: THREE.BufferGeometry): this {
+    this.geometry = geo;
+    this.updateBoundingBox();
+    return this;
   }
 
   /**

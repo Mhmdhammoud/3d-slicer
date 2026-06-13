@@ -1,14 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Model3D, PrintSettings, SupportStyle } from '@/types';
 import { sampleModels } from '@/utils/modelUtils';
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from '@/components/ui/accordion';
+import { Layers, Box, Trash2, Plus, Save, FolderOpen } from 'lucide-react';
 
 interface SidebarProps {
   models: Model3D[];
@@ -22,7 +17,16 @@ interface SidebarProps {
   onToggleSupports: (show: boolean) => void;
   onPrint: () => void;
   isProcessing?: boolean;
+  onSaveProject?: () => void;
+  onLoadProject?: (file: File) => void;
 }
+
+type Tab = 'models' | 'print' | 'supports';
+
+const supportStyles: { value: SupportStyle; label: string }[] = [
+  { value: 'conical', label: 'Standard' },
+  { value: 'tree', label: 'Tree' },
+];
 
 export default function Sidebar({
   models,
@@ -36,558 +40,390 @@ export default function Sidebar({
   onToggleSupports,
   onPrint,
   isProcessing = false,
+  onSaveProject,
+  onLoadProject,
 }: SidebarProps) {
-  const [activeTab, setActiveTab] = useState<
-    'models' | 'settings' | 'advanced'
-  >('models');
+  const [activeTab, setActiveTab] = useState<Tab>('models');
+  const loadInputRef = useRef<HTMLInputElement>(null);
 
-  const handleSettingsChange = (key: keyof PrintSettings, value: number) => {
-    onChangePrintSettings({
-      ...printSettings,
-      [key]: value,
-    });
-  };
-
-  const handleSupportStyleChange = (style: SupportStyle) => {
-    onChangePrintSettings({
-      ...printSettings,
-      supportStyle: style,
-    });
-  };
+  const set = (key: keyof PrintSettings, value: number) =>
+    onChangePrintSettings({ ...printSettings, [key]: value });
 
   return (
-    <div className="w-80 bg-gray-800 text-white p-4 flex flex-col h-full">
-      <h2 className="text-xl font-bold mb-4">3D Slicer</h2>
-
-      <div className="flex mb-4">
-        <button
-          className={`flex-1 py-2 ${
-            activeTab === 'models' ? 'bg-blue-600' : 'bg-gray-700'
-          }`}
-          onClick={() => setActiveTab('models')}
-        >
-          Models
-        </button>
-        <button
-          className={`flex-1 py-2 ${
-            activeTab === 'settings' ? 'bg-blue-600' : 'bg-gray-700'
-          }`}
-          onClick={() => setActiveTab('settings')}
-        >
-          Settings
-        </button>
-        <button
-          className={`flex-1 py-2 ${
-            activeTab === 'advanced' ? 'bg-blue-600' : 'bg-gray-700'
-          }`}
-          onClick={() => setActiveTab('advanced')}
-        >
-          Advanced
-        </button>
+    <div className="flex h-full w-80 shrink-0 flex-col border-r border-slate-800 bg-slate-900 text-slate-200">
+      {/* Brand */}
+      <div className="flex items-center gap-2.5 px-5 py-4">
+        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 ring-1 ring-inset ring-sky-500/30">
+          <Layers className="h-5 w-5 text-sky-400" />
+        </div>
+        <div className="leading-tight">
+          <h1 className="text-sm font-semibold text-white">Resin Slicer</h1>
+          <p className="text-[11px] text-slate-500">MSLA / LCD</p>
+        </div>
       </div>
 
-      {activeTab === 'models' && (
-        <div className="flex-1 overflow-y-auto">
-          <h3 className="text-lg font-semibold mb-2">Available Models</h3>
+      {/* Tabs */}
+      <div className="mx-3 mb-3 flex gap-1 rounded-lg bg-slate-800/60 p-1">
+        {(['models', 'print', 'supports'] as Tab[]).map((tab) => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            className={`flex-1 rounded-md py-1.5 text-xs font-medium capitalize transition ${
+              activeTab === tab
+                ? 'bg-sky-500 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {tab}
+          </button>
+        ))}
+      </div>
 
-          <div className="space-y-2 mb-4">
-            {sampleModels.map((model) => (
-              <button
-                key={model.id}
-                className="block w-full text-left p-2 bg-gray-700 hover:bg-gray-600 rounded"
-                onClick={() =>
-                  onAddModel({ ...model, id: `${model.id}-${Date.now()}` })
-                }
-              >
-                {model.name}
-              </button>
-            ))}
-          </div>
-
-          <div className="mb-4 p-2 bg-gray-700 rounded">
-            <h4 className="font-medium mb-2">Import Model</h4>
-            <button className="w-full p-2 bg-blue-600 hover:bg-blue-500 rounded">
-              Upload STL File
-            </button>
-          </div>
-
-          <h3 className="text-lg font-semibold mb-2">Scene Models</h3>
-
-          <div className="space-y-2">
-            {models.map((model) => (
-              <div
-                key={model.id}
-                className={`p-2 rounded flex justify-between items-center ${
-                  selectedModelId === model.id ? 'bg-blue-700' : 'bg-gray-700'
-                }`}
-              >
-                <span
-                  className="cursor-pointer flex-1"
-                  onClick={() => onSelectModel(model.id)}
-                >
-                  {model.name}
-                </span>
-                <button
-                  className="text-red-400 hover:text-red-300"
-                  onClick={() => onRemoveModel(model.id)}
-                >
-                  Remove
-                </button>
+      {/* Tab content */}
+      <div className="flex-1 overflow-y-auto px-4 pb-2">
+        {activeTab === 'models' && (
+          <div className="space-y-5">
+            <section>
+              <SectionLabel>Sample Models</SectionLabel>
+              <div className="space-y-1.5">
+                {sampleModels.map((model) => (
+                  <button
+                    key={model.id}
+                    onClick={() =>
+                      onAddModel({ ...model, id: `${model.id}-${Date.now()}` })
+                    }
+                    className="flex w-full items-center gap-2 rounded-lg border border-slate-800 bg-slate-800/40 px-3 py-2 text-left text-sm transition hover:border-slate-700 hover:bg-slate-800"
+                  >
+                    <Box className="h-4 w-4 text-slate-500" />
+                    {model.name}
+                    <span className="ml-auto flex items-center gap-0.5 text-xs text-sky-400">
+                      <Plus className="h-3 w-3" /> Add
+                    </span>
+                  </button>
+                ))}
               </div>
-            ))}
+            </section>
+
+            <section>
+              <SectionLabel>Scene</SectionLabel>
+              {models.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-800 px-3 py-6 text-center text-xs text-slate-500">
+                  No models on the plate yet.
+                  <br />
+                  Add one above to begin.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {models.map((model) => (
+                    <div
+                      key={model.id}
+                      className={`flex items-center justify-between rounded-lg border px-3 py-2 text-sm transition ${
+                        selectedModelId === model.id
+                          ? 'border-sky-500/50 bg-sky-500/10'
+                          : 'border-slate-800 bg-slate-800/40'
+                      }`}
+                    >
+                      <button
+                        className="flex-1 truncate text-left"
+                        onClick={() => onSelectModel(model.id)}
+                      >
+                        {model.name}
+                      </button>
+                      <button
+                        className="ml-2 text-slate-500 transition hover:text-red-400"
+                        onClick={() => onRemoveModel(model.id)}
+                        aria-label="Remove model"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
+        )}
 
-          {models.length === 0 && (
-            <div className="text-gray-400 text-center p-4">
-              No models in scene. Add a model from the list above.
-            </div>
-          )}
-        </div>
-      )}
+        {activeTab === 'print' && (
+          <div className="space-y-5">
+            <section>
+              <SectionLabel>Layer</SectionLabel>
+              <NumberField
+                label="Layer height"
+                unit="mm"
+                value={printSettings.layerHeight}
+                min={0.01}
+                max={0.2}
+                step={0.01}
+                onChange={(v) => set('layerHeight', v)}
+              />
+              <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+                Exposure, lift &amp; bottom-layer timings are set per printer
+                in the slice preview.
+              </p>
+            </section>
 
-      {activeTab === 'settings' && (
-        <div className="flex-1 overflow-y-auto">
-          <h3 className="text-lg font-semibold mb-4">Print Settings</h3>
+            <section>
+              <SectionLabel>Build Volume</SectionLabel>
+              <div className="space-y-2.5">
+                <NumberField
+                  label="Bed width"
+                  unit="mm"
+                  value={printSettings.bedWidth}
+                  min={20}
+                  max={500}
+                  step={1}
+                  onChange={(v) => set('bedWidth', v)}
+                />
+                <NumberField
+                  label="Bed depth"
+                  unit="mm"
+                  value={printSettings.bedDepth}
+                  min={20}
+                  max={500}
+                  step={1}
+                  onChange={(v) => set('bedDepth', v)}
+                />
+              </div>
+            </section>
+          </div>
+        )}
 
-          <Accordion type="multiple" className="space-y-2">
-            {/* Layer Settings */}
-            <AccordionItem
-              value="layer-settings"
-              className="border border-gray-700 rounded-md"
-            >
-              <AccordionTrigger className="px-3 py-2 hover:bg-gray-700 rounded-t-md">
-                Layer Settings
-              </AccordionTrigger>
-              <AccordionContent className="px-3 py-2 space-y-4">
-                <div>
-                  <label className="block mb-1">Layer Height (mm)</label>
-                  <input
-                    type="number"
-                    min="0.05"
-                    max="0.4"
-                    step="0.05"
-                    value={printSettings.layerHeight}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'layerHeight',
-                        parseFloat(e.target.value)
-                      )
-                    }
-                    className="w-full p-2 bg-gray-700 rounded text-white"
+        {activeTab === 'supports' && (
+          <div className="space-y-5">
+            <section>
+              <label className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-800/40 px-3 py-2.5">
+                <span className="text-sm">Show supports</span>
+                <button
+                  role="switch"
+                  aria-checked={showSupports}
+                  onClick={() => onToggleSupports(!showSupports)}
+                  className={`relative h-5 w-9 rounded-full transition ${
+                    showSupports ? 'bg-sky-500' : 'bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition ${
+                      showSupports ? 'left-[18px]' : 'left-0.5'
+                    }`}
                   />
-                </div>
-              </AccordionContent>
-            </AccordionItem>
+                </button>
+              </label>
+            </section>
 
-            {/* Infill Settings */}
-            <AccordionItem
-              value="infill-settings"
-              className="border border-gray-700 rounded-md"
-            >
-              <AccordionTrigger className="px-3 py-2 hover:bg-gray-700 rounded-t-md">
-                Infill Settings
-              </AccordionTrigger>
-              <AccordionContent className="px-3 py-2 space-y-4">
-                <div>
-                  <label className="block mb-1">Infill Density (%)</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="5"
-                    value={printSettings.infillDensity}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'infillDensity',
-                        parseInt(e.target.value)
-                      )
-                    }
-                    className="w-full"
-                  />
-                  <div className="flex justify-between text-sm">
-                    <span>0%</span>
-                    <span>{printSettings.infillDensity}%</span>
-                    <span>100%</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block mb-1">Infill Pattern</label>
-                  <select
-                    className="w-full p-2 bg-gray-700 rounded text-white"
-                    value={printSettings.infillPattern || 'grid'}
-                    onChange={(e) =>
+            <section>
+              <SectionLabel>Support Shape</SectionLabel>
+              <div className="grid grid-cols-2 gap-1.5">
+                {supportStyles.map((s) => (
+                  <button
+                    key={s.value}
+                    onClick={() =>
                       onChangePrintSettings({
                         ...printSettings,
-                        infillPattern: e.target.value as
-                          | 'grid'
-                          | 'triangular'
-                          | 'honeycomb'
-                          | 'concentric',
+                        supportStyle: s.value,
                       })
                     }
+                    className={`rounded-lg border py-2 text-xs font-medium transition ${
+                      (printSettings.supportStyle ?? 'standard') === s.value
+                        ? 'border-sky-500/50 bg-sky-500/10 text-sky-300'
+                        : 'border-slate-800 bg-slate-800/40 text-slate-400 hover:text-slate-200'
+                    }`}
                   >
-                    <option value="grid">Grid</option>
-                    <option value="triangular">Triangular</option>
-                    <option value="honeycomb">Honeycomb</option>
-                    <option value="concentric">Concentric</option>
-                  </select>
-                </div>
-              </AccordionContent>
-            </AccordionItem>
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </section>
 
-            {/* Support Settings */}
-            <AccordionItem
-              value="support-settings"
-              className="border border-gray-700 rounded-md"
-            >
-              <AccordionTrigger className="px-3 py-2 hover:bg-gray-700 rounded-t-md">
-                Support Settings
-              </AccordionTrigger>
-              <AccordionContent className="px-3 py-2 space-y-4">
-                <div className="flex items-center mb-2">
-                  <input
-                    type="checkbox"
-                    id="showSupports"
-                    checked={showSupports}
-                    onChange={(e) => onToggleSupports(e.target.checked)}
-                    className="mr-2"
-                  />
-                  <label htmlFor="showSupports">Show Supports</label>
-                </div>
-
-                <div>
-                  <label className="block mb-1">Support Style</label>
-                  <select
-                    className="w-full p-2 bg-gray-700 rounded text-white mb-3"
-                    value={printSettings.supportStyle || 'standard'}
-                    onChange={(e) =>
-                      handleSupportStyleChange(e.target.value as SupportStyle)
-                    }
-                  >
-                    <option value="standard">Standard</option>
-                    <option value="conical">Conical</option>
-                    <option value="tree">Tree</option>
-                    <option value="skate">Skate</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block mb-1">Support Density (%)</label>
-                  <input
-                    type="range"
-                    min="10"
-                    max="50"
-                    step="5"
-                    value={printSettings.supportDensity}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'supportDensity',
-                        parseInt(e.target.value)
-                      )
-                    }
-                    className="w-full"
-                  />
-                  <div className="flex justify-between text-sm">
-                    <span>10%</span>
-                    <span>{printSettings.supportDensity}%</span>
-                    <span>50%</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block mb-1">Support Diameter (mm)</label>
-                  <input
-                    type="range"
-                    min="0.2"
-                    max="2.0"
-                    step="0.1"
-                    value={printSettings.supportDiameter}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'supportDiameter',
-                        parseFloat(e.target.value)
-                      )
-                    }
-                    className="w-full"
-                  />
-                  <div className="flex justify-between text-sm">
-                    <span>0.2mm</span>
-                    <span>{printSettings.supportDiameter}mm</span>
-                    <span>2.0mm</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block mb-1">
-                    Support Tip Diameter (mm)
-                  </label>
-                  <input
-                    type="range"
-                    min="0.1"
-                    max="1.0"
-                    step="0.05"
-                    value={printSettings.supportTipDiameter}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'supportTipDiameter',
-                        parseFloat(e.target.value)
-                      )
-                    }
-                    className="w-full"
-                  />
-                  <div className="flex justify-between text-sm">
-                    <span>0.1mm</span>
-                    <span>{printSettings.supportTipDiameter}mm</span>
-                    <span>1.0mm</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block mb-1">Contact Depth (mm)</label>
-                  <input
-                    type="range"
-                    min="0.1"
-                    max="0.5"
-                    step="0.05"
-                    value={printSettings.supportContactDepth}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'supportContactDepth',
-                        parseFloat(e.target.value)
-                      )
-                    }
-                    className="w-full"
-                  />
-                  <div className="flex justify-between text-sm">
-                    <span>0.1mm</span>
-                    <span>{printSettings.supportContactDepth}mm</span>
-                    <span>0.5mm</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block mb-1">Overhang Angle (°)</label>
-                  <input
-                    type="range"
-                    min="30"
-                    max="70"
-                    step="5"
-                    value={printSettings.overhangAngle}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'overhangAngle',
-                        parseInt(e.target.value)
-                      )
-                    }
-                    className="w-full"
-                  />
-                  <div className="flex justify-between text-sm">
-                    <span>30°</span>
-                    <span>{printSettings.overhangAngle}°</span>
-                    <span>70°</span>
-                  </div>
-                </div>
-              </AccordionContent>
-            </AccordionItem>
-
-            {/* Printer Settings */}
-            <AccordionItem
-              value="printer-settings"
-              className="border border-gray-700 rounded-md"
-            >
-              <AccordionTrigger className="px-3 py-2 hover:bg-gray-700 rounded-t-md">
-                Printer Settings
-              </AccordionTrigger>
-              <AccordionContent className="px-3 py-2 space-y-4">
-                <div>
-                  <label className="block mb-1">Print Speed (mm/s)</label>
-                  <input
-                    type="number"
-                    min="10"
-                    max="150"
-                    step="5"
-                    value={printSettings.printSpeed}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'printSpeed',
-                        parseInt(e.target.value)
-                      )
-                    }
-                    className="w-full p-2 bg-gray-700 rounded text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block mb-1">Temperature (°C)</label>
-                  <input
-                    type="number"
-                    min="180"
-                    max="250"
-                    step="5"
-                    value={printSettings.temperature}
-                    onChange={(e) =>
-                      handleSettingsChange(
-                        'temperature',
-                        parseInt(e.target.value)
-                      )
-                    }
-                    className="w-full p-2 bg-gray-700 rounded text-white"
-                  />
-                </div>
-              </AccordionContent>
-            </AccordionItem>
-
-            {/* Build Plate Settings */}
-            <AccordionItem
-              value="buildplate-settings"
-              className="border border-gray-700 rounded-md"
-            >
-              <AccordionTrigger className="px-3 py-2 hover:bg-gray-700 rounded-t-md">
-                Build Plate Settings
-              </AccordionTrigger>
-              <AccordionContent className="px-3 py-2 space-y-4">
-                <div>
-                  <label className="block mb-1">Bed Width (mm)</label>
-                  <input
-                    type="number"
-                    min="100"
-                    max="500"
-                    step="10"
-                    value={printSettings.bedWidth}
-                    onChange={(e) =>
-                      handleSettingsChange('bedWidth', parseInt(e.target.value))
-                    }
-                    className="w-full p-2 bg-gray-700 rounded text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block mb-1">Bed Depth (mm)</label>
-                  <input
-                    type="number"
-                    min="100"
-                    max="500"
-                    step="10"
-                    value={printSettings.bedDepth}
-                    onChange={(e) =>
-                      handleSettingsChange('bedDepth', parseInt(e.target.value))
-                    }
-                    className="w-full p-2 bg-gray-700 rounded text-white"
-                  />
-                </div>
-              </AccordionContent>
-            </AccordionItem>
-          </Accordion>
-        </div>
-      )}
-
-      {activeTab === 'advanced' && (
-        <div className="flex-1 overflow-y-auto">
-          <h3 className="text-lg font-semibold mb-4">Advanced Settings</h3>
-
-          <Accordion type="multiple" className="space-y-2">
-            {/* Quality Settings */}
-            <AccordionItem
-              value="quality-settings"
-              className="border border-gray-700 rounded-md"
-            >
-              <AccordionTrigger className="px-3 py-2 hover:bg-gray-700 rounded-t-md">
-                Quality Settings
-              </AccordionTrigger>
-              <AccordionContent className="px-3 py-2 space-y-4">
-                <div className="flex justify-between">
-                  <label>Wall Thickness</label>
-                  <input
-                    type="number"
-                    min="0.8"
-                    max="2.0"
-                    step="0.4"
-                    value="1.2"
-                    className="w-20 p-1 bg-gray-600 rounded text-white"
-                  />
-                </div>
-                <div className="flex justify-between">
-                  <label>Wall Count</label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="5"
-                    step="1"
-                    value="3"
-                    className="w-20 p-1 bg-gray-600 rounded text-white"
-                  />
-                </div>
-                <div className="flex justify-between">
-                  <label>Top/Bottom Layers</label>
-                  <input
-                    type="number"
-                    min="3"
-                    max="10"
-                    step="1"
-                    value="4"
-                    className="w-20 p-1 bg-gray-600 rounded text-white"
-                  />
-                </div>
-              </AccordionContent>
-            </AccordionItem>
-
-            {/* Adhesion Settings */}
-            <AccordionItem
-              value="adhesion-settings"
-              className="border border-gray-700 rounded-md"
-            >
-              <AccordionTrigger className="px-3 py-2 hover:bg-gray-700 rounded-t-md">
-                Adhesion Settings
-              </AccordionTrigger>
-              <AccordionContent className="px-3 py-2 space-y-4">
-                <div>
-                  <select className="w-full p-2 bg-gray-600 rounded">
-                    <option value="none">None</option>
-                    <option value="skirt">Skirt</option>
-                    <option value="brim">Brim</option>
-                    <option value="raft">Raft</option>
-                  </select>
-                </div>
-                <div className="flex justify-between">
-                  <label>Brim Width</label>
-                  <input
-                    type="number"
-                    min="3"
-                    max="20"
-                    step="1"
-                    value="8"
-                    className="w-20 p-1 bg-gray-600 rounded text-white"
-                  />
-                </div>
-              </AccordionContent>
-            </AccordionItem>
-          </Accordion>
-        </div>
-      )}
-
-      <div className="mt-4 space-y-2">
-        <button
-          className={`w-full p-3 rounded font-bold ${
-            isProcessing
-              ? 'bg-gray-500 cursor-not-allowed'
-              : 'bg-green-600 hover:bg-green-500'
-          }`}
-          onClick={onPrint}
-          disabled={isProcessing}
-        >
-          {isProcessing ? 'Processing...' : 'Slice & Preview'}
-        </button>
-        <button
-          className="w-full bg-blue-600 hover:bg-blue-500 p-3 rounded font-semibold"
-          disabled={models.length === 0}
-        >
-          Save Project
-        </button>
-        <button className="flex-1 bg-gray-700 hover:bg-gray-600 p-2 rounded font-semibold">
-          Reset Settings
-        </button>
+            <section>
+              <SectionLabel>Geometry</SectionLabel>
+              <div className="space-y-3">
+                <SliderField
+                  label="Density"
+                  value={printSettings.supportDensity}
+                  min={10}
+                  max={50}
+                  step={5}
+                  display={`${printSettings.supportDensity}%`}
+                  onChange={(v) => set('supportDensity', v)}
+                />
+                <SliderField
+                  label="Pillar diameter"
+                  value={printSettings.supportDiameter}
+                  min={0.2}
+                  max={2}
+                  step={0.1}
+                  display={`${printSettings.supportDiameter.toFixed(1)} mm`}
+                  onChange={(v) => set('supportDiameter', v)}
+                />
+                <SliderField
+                  label="Tip diameter"
+                  value={printSettings.supportTipDiameter}
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  display={`${printSettings.supportTipDiameter.toFixed(2)} mm`}
+                  onChange={(v) => set('supportTipDiameter', v)}
+                />
+                <SliderField
+                  label="Contact depth"
+                  value={printSettings.supportContactDepth}
+                  min={0.1}
+                  max={0.5}
+                  step={0.05}
+                  display={`${printSettings.supportContactDepth.toFixed(2)} mm`}
+                  onChange={(v) => set('supportContactDepth', v)}
+                />
+                <SliderField
+                  label="Overhang angle"
+                  value={printSettings.overhangAngle}
+                  min={30}
+                  max={70}
+                  step={5}
+                  display={`${printSettings.overhangAngle}°`}
+                  onChange={(v) => set('overhangAngle', v)}
+                />
+              </div>
+            </section>
+          </div>
+        )}
       </div>
+
+      {/* Actions */}
+      <div className="space-y-2 border-t border-slate-800 p-4">
+        <button
+          onClick={onPrint}
+          disabled={isProcessing || models.length === 0}
+          className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-500/20 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400 disabled:shadow-none"
+        >
+          {isProcessing ? (
+            <>
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+              Processing…
+            </>
+          ) : (
+            <>
+              <Layers className="h-4 w-4" />
+              Slice &amp; Preview
+            </>
+          )}
+        </button>
+        <div className="flex gap-2">
+          <button
+            onClick={onSaveProject}
+            disabled={models.length === 0}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 py-2 text-sm font-medium text-slate-300 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Save className="h-4 w-4" />
+            Save
+          </button>
+          <button
+            onClick={() => loadInputRef.current?.click()}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 py-2 text-sm font-medium text-slate-300 transition hover:bg-slate-700"
+          >
+            <FolderOpen className="h-4 w-4" />
+            Load
+          </button>
+          <input
+            ref={loadInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file && onLoadProject) onLoadProject(file);
+              e.target.value = '';
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+      {children}
+    </h3>
+  );
+}
+
+function NumberField({
+  label,
+  unit,
+  value,
+  min,
+  max,
+  step,
+  onChange,
+}: {
+  label: string;
+  unit?: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-3">
+      <span className="text-sm text-slate-300">{label}</span>
+      <div className="relative">
+        <input
+          type="number"
+          value={value}
+          min={min}
+          max={max}
+          step={step}
+          onChange={(e) => {
+            const v = parseFloat(e.target.value);
+            if (!isNaN(v)) onChange(v);
+          }}
+          className="w-28 rounded-md border border-slate-700 bg-slate-800 py-1.5 pl-2.5 pr-9 text-right text-sm text-white outline-none transition focus:border-sky-500 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        />
+        {unit && (
+          <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-500">
+            {unit}
+          </span>
+        )}
+      </div>
+    </label>
+  );
+}
+
+function SliderField({
+  label,
+  value,
+  min,
+  max,
+  step,
+  display,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  display: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="text-sm text-slate-300">{label}</span>
+        <span className="text-xs text-sky-300 tabular-nums">{display}</span>
+      </div>
+      <input
+        type="range"
+        value={value}
+        min={min}
+        max={max}
+        step={step}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-slate-700 accent-sky-500"
+      />
     </div>
   );
 }

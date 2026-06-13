@@ -1,168 +1,170 @@
 'use client';
 
 import { useState } from 'react';
+import { useSceneStore } from '@/lib/store';
+import {
+  Move,
+  RotateCw,
+  Maximize2,
+  Crosshair,
+  AlignStartVertical,
+  HelpCircle,
+} from 'lucide-react';
 
-interface ToolbarProps {
-  selectedModelId: string | null;
-  transformMode: 'translate' | 'rotate' | 'scale';
-  onChangeTransformMode: (mode: 'translate' | 'rotate' | 'scale') => void;
-  onDuplicate: () => void;
-  onCenter: () => void;
-  onLayFlat: () => void;
-  useAdvancedScene?: boolean;
-  onToggleSceneMode?: () => void;
-}
+type TransformMode = 'translate' | 'rotate' | 'scale';
 
-export default function Toolbar({
-  selectedModelId,
-  transformMode,
-  onChangeTransformMode,
-  onDuplicate,
-  onCenter,
-  onLayFlat,
-  useAdvancedScene = false,
-  onToggleSceneMode,
-}: ToolbarProps) {
+const transformTools: {
+  id: TransformMode;
+  label: string;
+  hint: string;
+  icon: React.ReactNode;
+}[] = [
+  {
+    id: 'translate',
+    label: 'Move',
+    hint: 'Move the selected object (G)',
+    icon: <Move className="h-4 w-4" />,
+  },
+  {
+    id: 'rotate',
+    label: 'Rotate',
+    hint: 'Rotate the selected object (R)',
+    icon: <RotateCw className="h-4 w-4" />,
+  },
+  {
+    id: 'scale',
+    label: 'Scale',
+    hint: 'Scale the selected object (S)',
+    icon: <Maximize2 className="h-4 w-4" />,
+  },
+];
+
+export default function Toolbar() {
   const [showHelp, setShowHelp] = useState(false);
+  const {
+    selectedModelId,
+    transformMode,
+    setTransformMode,
+    centerSelectedObject,
+    layFlatSelectedObject,
+  } = useSceneStore();
+
+  const hasSelection = !!selectedModelId;
 
   return (
-    <div className="bg-gray-800 text-white p-2 flex gap-2 relative">
-      <div className="flex-1 flex gap-2">
-        <button
-          className={`p-2 rounded ${
-            transformMode === 'translate' ? 'bg-blue-600' : 'bg-gray-700'
-          }`}
-          onClick={() => onChangeTransformMode('translate')}
-          disabled={!selectedModelId || useAdvancedScene}
-        >
-          Move
-        </button>
-        <button
-          className={`p-2 rounded ${
-            transformMode === 'rotate' ? 'bg-blue-600' : 'bg-gray-700'
-          }`}
-          onClick={() => onChangeTransformMode('rotate')}
-          disabled={!selectedModelId || useAdvancedScene}
-        >
-          Rotate
-        </button>
-        <button
-          className={`p-2 rounded ${
-            transformMode === 'scale' ? 'bg-blue-600' : 'bg-gray-700'
-          }`}
-          onClick={() => onChangeTransformMode('scale')}
-          disabled={!selectedModelId || useAdvancedScene}
-        >
-          Scale
-        </button>
-
-        {onToggleSceneMode && (
-          <button
-            className={`p-2 rounded ${
-              useAdvancedScene ? 'bg-green-600' : 'bg-gray-700'
-            }`}
-            onClick={onToggleSceneMode}
-          >
-            {useAdvancedScene ? 'Simple Mode' : 'Advanced Mode'}
-          </button>
-        )}
+    <div className="relative z-20 flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-3 py-2 backdrop-blur">
+      {/* Transform tools (segmented) */}
+      <div className="flex items-center gap-1 rounded-lg bg-slate-800/70 p-1">
+        {transformTools.map((tool) => {
+          const active = transformMode === tool.id;
+          return (
+            <Tip key={tool.id} label={tool.hint}>
+              <button
+                onClick={() => setTransformMode(tool.id)}
+                disabled={!hasSelection}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  active
+                    ? 'bg-sky-500 text-white shadow'
+                    : 'text-slate-300 hover:bg-slate-700 hover:text-white'
+                }`}
+              >
+                {tool.icon}
+                {tool.label}
+              </button>
+            </Tip>
+          );
+        })}
       </div>
 
-      <div className="flex gap-2">
-        <button
-          className="p-2 rounded bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:hover:bg-gray-700"
-          onClick={onDuplicate}
-          disabled={!selectedModelId || useAdvancedScene}
-        >
-          Duplicate
-        </button>
-        <button
-          className="p-2 rounded bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:hover:bg-gray-700"
-          onClick={onCenter}
-          disabled={!selectedModelId || useAdvancedScene}
-        >
-          Center
-        </button>
-        <button
-          className="p-2 rounded bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:hover:bg-gray-700"
-          onClick={onLayFlat}
-          disabled={!selectedModelId || useAdvancedScene}
-        >
-          Lay Flat
-        </button>
-
-        <button
-          className="p-2 rounded bg-gray-700 hover:bg-gray-600"
-          onClick={() => setShowHelp(!showHelp)}
-        >
-          ?
-        </button>
+      {/* Object actions */}
+      <div className="flex items-center gap-1.5">
+        <ActionButton
+          label="Center"
+          hint="Center the selected object on the build plate"
+          disabled={!hasSelection}
+          onClick={centerSelectedObject}
+          icon={<Crosshair className="h-4 w-4" />}
+        />
+        <ActionButton
+          label="Lay Flat"
+          hint="Reset rotation to lay the object flat"
+          disabled={!hasSelection}
+          onClick={layFlatSelectedObject}
+          icon={<AlignStartVertical className="h-4 w-4" />}
+        />
+        <Tip label="Help & shortcuts">
+          <button
+            onClick={() => setShowHelp((v) => !v)}
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-700 bg-slate-800 text-slate-300 transition hover:bg-slate-700 hover:text-white"
+          >
+            <HelpCircle className="h-4 w-4" />
+          </button>
+        </Tip>
       </div>
 
       {showHelp && (
-        <div className="absolute top-full right-0 mt-2 p-4 bg-gray-900 text-white rounded shadow-lg z-10 max-w-md">
-          <h3 className="font-bold mb-2">How to use transform controls:</h3>
-          <ul className="list-disc pl-5 space-y-1 mb-3">
-            <li>
-              <b>Trackpad users:</b> Click and drag on the colored handles
-            </li>
-            <li>
-              <b>Move mode:</b> Drag the{' '}
-              <span className="text-red-400">red</span>,{' '}
-              <span className="text-green-400">green</span>, or{' '}
-              <span className="text-blue-400">blue</span> arrows
-            </li>
-            <li>
-              <b>Rotate mode:</b> Drag the colored rings around the model
-            </li>
-            <li>
-              <b>Scale mode:</b> Drag the colored squares at the end of each
-              axis
-            </li>
-            <li>
-              <b>Tip for trackpad:</b> Try clicking directly on the colored
-              handles and making slow, deliberate movements
-            </li>
+        <div className="absolute right-3 top-full z-30 mt-2 w-80 rounded-xl border border-slate-700 bg-slate-900 p-4 text-sm text-slate-300 shadow-2xl">
+          <h3 className="mb-2 font-semibold text-white">Transform controls</h3>
+          <ul className="space-y-1.5 text-xs">
+            <li>• Click a model in the scene to select it</li>
+            <li>• <span className="text-slate-200">Move / Rotate / Scale</span> set the active tool</li>
+            <li>• Drag the colored handles on the model to transform</li>
+            <li>• Arrow keys move/rotate; <span className="text-slate-200">, .</span> for the Z axis</li>
+            <li>• Hold <span className="text-slate-200">⌘ / Ctrl</span> and click to multi-select</li>
           </ul>
-
-          <h4 className="font-bold mb-1">
-            Keyboard Controls (when model is selected):
-          </h4>
-          <ul className="list-disc pl-5 space-y-1">
-            <li>
-              <b>Arrow keys:</b> Move/rotate in X and Y axes
-            </li>
-            <li>
-              <b>Comma (,) / Period (.):</b> Move/rotate in Z axis
-            </li>
-            <li>
-              <b>Up/Down:</b> Uniform scale (in Scale mode)
-            </li>
-            <li>
-              <b>Alternative:</b> Use Center and Lay Flat buttons for quick
-              positioning
-            </li>
-          </ul>
-
-          {useAdvancedScene && (
-            <div className="mt-2 pt-2 border-t border-gray-700">
-              <h4 className="font-bold mb-1">Advanced Mode:</h4>
-              <p>
-                Advanced mode provides additional features like support
-                creation, object groups, and more sophisticated manipulation
-                tools.
-              </p>
-            </div>
-          )}
-
           <button
             onClick={() => setShowHelp(false)}
-            className="mt-3 px-3 py-1 bg-blue-600 rounded hover:bg-blue-500"
+            className="mt-3 w-full rounded-md bg-sky-500 py-1.5 text-xs font-medium text-white transition hover:bg-sky-400"
           >
-            Close
+            Got it
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+function ActionButton({
+  label,
+  hint,
+  icon,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  hint: string;
+  icon: React.ReactNode;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Tip label={hint}>
+      <button
+        onClick={onClick}
+        disabled={disabled}
+        className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        {icon}
+        {label}
+      </button>
+    </Tip>
+  );
+}
+
+// Lightweight hover tooltip shown below the wrapped control.
+function Tip({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="group relative flex">
+      {children}
+      <span className="pointer-events-none absolute left-1/2 top-full z-30 mt-2 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-100 opacity-0 shadow-lg ring-1 ring-slate-700 transition-opacity duration-150 group-hover:opacity-100">
+        {label}
+      </span>
     </div>
   );
 }

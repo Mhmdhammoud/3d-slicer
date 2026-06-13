@@ -93,6 +93,34 @@ export class ModelObject extends SceneObject {
   }
 
   /**
+   * Clone as a ModelObject (the base clone would drop the subclass, producing a
+   * plain SceneObject that crashes when the scene treats it as a model — e.g.
+   * "updateLoadProgress is not a function" when duplicating a model).
+   */
+  clone(withNewId: boolean = true): ModelObject {
+    const cloned = new ModelObject({
+      id: withNewId ? undefined : this.id,
+      name: `${this.name} (Copy)`,
+      position: this.position.clone(),
+      rotation: this.rotation.clone(),
+      scale: this.scale.clone(),
+      material: { ...this.material },
+      url: this.url,
+      geometry: this.geometry, // share the already-loaded STL geometry
+      isLoaded: this.isLoaded,
+    });
+    cloned.loadProgress = this.loadProgress;
+    cloned.visible = this.visible;
+    cloned.locked = this.locked;
+
+    this.children.forEach((child) => {
+      cloned.addChild(child.clone(withNewId));
+    });
+
+    return cloned;
+  }
+
+  /**
    * Overridden method to update bounding box based on geometry
    */
   updateBoundingBox(): void {

@@ -1,0 +1,178 @@
+---
+description: 
+globs: 
+alwaysApply: true
+---
+# TypeScript Best Practices
+
+- Always use explicit types for function parameters and return values
+- Avoid using `any` type - use `unknown` for truly unknown values
+- Use interfaces instead of type aliases for object definitions
+- Add proper TSDoc comments for all functions with @param and @returns tags
+- Use nullish coalescing (??) and optional chaining (?.) operators
+- Prefer readonly arrays and properties when values shouldn't change
+- Use const assertions (as const) for literal values that should be treated as constants
+- Handle errors properly with typed catch clauses
+- Prefer null over undefined for intentional absence of values
+- Use async/await instead of Promise chains when possible
+- Follow naming conventions: PascalCase for types/interfaces, camelCase for variables/functions
+- Enforce strict null checks (strictNullChecks) in tsconfig.json
+- Use discriminated unions for type-safe handling of variants
+- Define proper return types for async functions (Promise<T>)
+- Use generics to create reusable, type-safe components and functions
+- Prefer type inference where it improves readability
+- Document complex type definitions with comments
+- Prohibit direct console.log usage - always use the logger instead
+- Add strategic logging at multiple points in the logic for better debugging
+
+## Function Documentation
+
+All functions must have TSDoc documentation that includes:
+- Description of what the function does
+- @param tags for each parameter with descriptions
+- @returns tag with description of the return value
+- @throws tag when applicable
+
+Example:
+```typescript
+/**
+ * Adds two numbers together
+ * 
+ * @param a - First number to add
+ * @param b - Second number to add
+ * @returns The sum of a and b
+ */
+function add(a: number, b: number): number {
+  return a + b;
+}
+```
+
+## Type Definitions
+
+Prefer interfaces over type aliases for object definitions:
+
+```typescript
+// Good
+interface User {
+  id: number;
+  name: string;
+  email: string;
+}
+
+// Avoid for objects
+type User = {
+  id: number;
+  name: string;
+  email: string;
+};
+```
+
+## Error Handling
+
+Always properly type error objects:
+
+```typescript
+try {
+  // Some operation
+} catch (error: Error) {
+  console.error(error.message);
+}
+```
+
+## Immutability
+
+Use readonly properties and const assertions when appropriate:
+
+```typescript
+interface Config {
+  readonly apiKey: string;
+  readonly endpoints: readonly string[];
+}
+
+const DIRECTIONS = ['North', 'South', 'East', 'West'] as const;
+```
+
+## Organize Imports
+
+Keep imports organized by:
+- External dependencies first
+- Internal modules next
+- Relative imports last
+- Sort alphabetically within each group
+
+## Configuration Best Practices
+
+Enforce strict TypeScript settings in `tsconfig.json`:
+
+```json
+{
+  "compilerOptions": {
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "strictPropertyInitialization": true,
+    "noImplicitThis": true,
+    "alwaysStrict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  }
+}
+```
+
+## Using Discriminated Unions
+
+Use discriminated unions for type-safe pattern matching:
+
+```typescript
+type Shape = 
+  | { kind: 'circle'; radius: number }
+  | { kind: 'rectangle'; width: number; height: number };
+
+function calculateArea(shape: Shape): number {
+  switch (shape.kind) {
+    case 'circle':
+      return Math.PI * shape.radius ** 2;
+    case 'rectangle':
+      return shape.width * shape.height;
+  }
+}
+```
+
+## Asynchronous Code
+
+Always properly type async functions with Promise return types:
+
+```typescript
+/**
+ * Fetches user data from the API
+ * 
+ * @param userId - The ID of the user to fetch
+ * @returns Promise resolving to the user data
+ * @throws Error if the user cannot be found
+ */
+async function fetchUser(userId: string): Promise<User> {
+  const response = await fetch(`/api/users/${userId}`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch user: ${response.statusText}`);
+  }
+  return response.json() as Promise<User>;
+}
+```
+
+## Unit Testing
+
+Write type-safe tests:
+
+```typescript
+describe('Calculator', () => {
+  it('adds two numbers correctly', () => {
+    // Explicitly type your expected and actual values
+    const expected: number = 5;
+    const actual: number = add(2, 3);
+    expect(actual).toEqual(expected);
+  });
+});
+```
